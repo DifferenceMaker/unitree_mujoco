@@ -207,3 +207,22 @@ if os.path.isdir(msd):
     print(f"exam record -> {out_ms} ({os.path.getsize(out_ms) // 1024} KB)")
 else:
     print(f"exam record -> {out_local} ({os.path.getsize(out_local) // 1024} KB); no milestone dir {msd}")
+
+
+def sc_hits(o, acc, blk=None):   # arm-hit counter (2026-11-16): self_contact.hits summed per test (top-level block); printed only
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k == "self_contact" and isinstance(v, dict):
+                acc[blk] = acc.get(blk, 0) + (v.get("hits") or 0)
+            else:
+                sc_hits(v, acc, blk or k)
+    elif isinstance(o, list):
+        for v in o: sc_hits(v, acc, blk)
+    return acc
+
+
+try:
+    hb = sc_hits(rec, {})
+    if hb: print(f"arm hits (separate arm self-contacts > 20 N, self_contact.hits): {sum(hb.values())} = " + ", ".join(f"{k} {v}" for k, v in hb.items()))
+except Exception as e:
+    print(f"arm hits: not counted ({e!r})")

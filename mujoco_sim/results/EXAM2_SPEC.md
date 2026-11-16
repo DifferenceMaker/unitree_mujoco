@@ -556,7 +556,7 @@ c. **Contacts**: any non-foot body on the FLOOR (the world body) with > 20 N = a
    (20, was the 5 N frame counter) into the fall + reset and records `floor_contact {body, t, peak_N}` per window. Arm **self-contact**
    is MEASURED (no fail): an arm body (shoulder..wrist/hand) against a body outside its own arm (torso, pelvis, legs, the other arm)
    — `sc` = [peak N, body A, body B] per message, `scd` = cumulative seconds above `SIM_SELF_CONTACT_N` (20 N); per window
-   `self_contact {peak_N, pair, t, dur_s}`; scored row `sc_dur` (gait, 1 pt, prov g 0 / b 2 s). Intra-arm pairs never count, so the
+   `self_contact {peak_N, pair, t, dur_s}` (+ `hits`, `touches` since 2026-11-16: section 16); scored row `sc_dur` (gait, 1 pt, prov g 0 / b 2 s). Intra-arm pairs never count, so the
    Isaac thumb/palm hull defect has no MuJoCo twin anyway: the exam body's hand is ONE geom inside `*_wrist_yaw_link` (28 bodies,
    no finger bodies) and MuJoCo never collides geoms of one body — at rest the probes read `sc` = 0 N. First reads: stopramp's
    `torso_link vs left/right_shoulder_roll_link` 89–153 N for 0.03–0.06 s at the 0.30 rung and the stops (the arm swings into the torso
@@ -1110,3 +1110,47 @@ walks_wz 12/24 = 0.500 → 0.400; track_floor_vx 0.861 / 0.9 → 0.039; track_fl
 → −0.460; tilt_floor 1.36 / 8 → −6.64; **stand_quiet 2** (60 s stand 0 + 120 s stand after walking 2; rev 2: 11) / 6 → −4.0; enc_no_falls 0;
 enc_stand_drift 3.47 cm (3.5 / 2.1 / 2.4) / 5 → −1.53; enc_stand_lifts 2 (2 / 1 / 1) / 1 → 1.0 FAIL. walks_low (information): vx 0/4,
 vy 0/4, wz 1/10, share 0.056 (rev 2: 0.056). Not feasible (walks_vx / vy / wz, track floors vx / vy, enc_stand_lifts).
+
+## 16. Arm-hit counter (2026-11-16, operator-approved): `self_contact.hits` / `touches` — recorded, NOT scored
+Why: the operator (2026-11-16): "The arms CAN NEVER hit the torso or anything else ... not even once." Until now a window recorded only
+the peak force, the pair and the DURATION of arm self-contact (`dur_s`): one 0.06 s hit and three 0.02 s hits read alike. Every
+`self_contact` dict now also counts the separate HITS. Same exam, same rev, same scores: no metric, weight, constraint, calibration or
+version number changed (`meta.score.version` stays 7, `meta.exam_rev` 3); records without the keys are older records, not failed ones.
+- **Where**: the commander's `Watch` (Aspired MM_rig, `MovementModule/Utils/homing_commander.py`), so every window that carries a
+  `self_contact` carries the counts: the handover segments, the ladder stands / rungs / stops / the 120 s stand after walking, the push
+  test's `pre` and `push:` segments, the homing trials' `watch`, Test 6's stands, walks and offset pushes. No sim change, no rebuild:
+  it reads the two fields every pose message already carries (`scd`, `sc`).
+- **`hits`** = the separate arm hits above `SIM_SELF_CONTACT_N` (20 N): one pose message covers 10 sim frames (20 ms); message $k$ is ON
+  when the sim's cumulative `scd` grew since message $k-1$ (a frame with an arm self-contact > 20 N: exactly the frames `dur_s` adds up),
+  and hits = the OFF → ON edges, the window starting OFF: $h = \sum_{k \ge 2} o_k (1 - o_{k-1})$ with $o_1 = 0$. Worked: contact in
+  three consecutive messages = 1 hit (a persisting contact counts once); 25 N, nothing, 25 N = 2 hits.
+- **`touches`** = the same edges at ≥ 1 N (`TOUCH_N`) on the message's peak `sc[0]` (the peak arm self-contact since the previous
+  message, at any force). 25 N, 5 N, 25 N in three consecutive messages = 2 hits but 1 touch (the arm never left the body).
+- **Resolution / edges, by construction**: two hits inside one 20 ms message interval merge into one. The window's first message is
+  only the baseline, as for `dur_s`, so `dur_s > 0` ⇔ `hits ≥ 1`; `peak_N` can still show a contact lying wholly in that first
+  interval with `dur_s` 0 and `hits` 0 (as before for `dur_s`). A contact already running when a window opens is that window's first
+  hit, so a sum over windows counts a contact spanning two windows twice. The same message handed over twice (only the wall-clock,
+  non-lock-step commander can) is skipped. `hits` / `touches` = None only when the sim publishes no `scd` (a build before 2026-11-03).
+- **Readers**: `exam_record.py` prints the totals per test (`arm hits (...): N = handover a, ladders b, pushes c, homing d, enc e`);
+  the EXAM.md table is unchanged; the study's `arm_hits` (aspired-isaac-lab `scripts/study/constraints.py`, being added the same day)
+  sums `hits` over every dict and reads a record without them as not measured.
+
+### 16.1 Validation (2026-11-16, `hits_check_2026-11-16_12-17-21`: `exam.sh --exam 3 --rev 3 --no-milestone --seed 1 --parallel 4 --no-pin`, ff on, balance p16c_sw_enc01, 8 min 1 s)
+The new commander against the stored seed-1 records of the old one (the rig is deterministic per seed, section 14): every leaf of each
+record identical except the two new keys (ignored as in `det_compare.py`: stamp / tag / instance / traj_file / sim_build / exam_dir),
+so the score, all 143 score fields (score, metrics value / pts, constraints value) and the 233 × (peak_N, pair, t, dur_s) are identical.
+
+| policy | stored seed-1 record | leaves differing | score | windows with dur_s > 0: ladders / pushes | hits: handover / ladders / pushes / homing / enc = total | touches |
+|---|---|---|---|---|---|---|
+| s3_t57 | `studies/s3/records/s3_t57_final.json` | 0 of 246 505 | 63.5 | 32 / 63 | 0 / 176 / 370 / 234 / 342 = **1122** | 1148 |
+| s3_t10 | `studies/s3/records/s3_t10_final.json` | 0 of 253 299 | 62.0 | 4 / 29 | 0 / 6 / 44 / 32 / 4 = **86** | 87 |
+| s3_t44 | `studies/s3/records/s3_t44_final.json` | 0 of 239 683 | 65.5 | 6 / 20 | 0 / 22 / 25 / 7 / 4 = **58** | 58 |
+| s2_center_s2 | `s3_anchor_rev3_2026-11-14_19-28-57.json` | 0 of 250 858 | 63.0 | 0 / 30 | 0 / 0 / 48 / 4 / 60 = **112** | 116 |
+
+Every one of the 4 × 233 dicts carries `hits`; `dur_s` 0 ⇔ `hits` 0 in all of them; no dict has `peak_N` > 20 with `hits` 0 (the
+baseline-interval blind spot did not occur). Coverage (t57; the other three alike): handover bal_stand / walk_after / bal_after 9,
+ladders bal_settle / the 60 s stand / 62 rungs / 6 stops / walk_pre / the 120 s stand after walking 72, pushes settle / 48 `pre` /
+48 `push:` 97, homing watch 10, Test 6 45 (stands, walks, settles, P5 repeats, the 8 offset pushes with their `pre`). The one window
+without a `self_contact` dict at all is a `reset` after a push fall (t44 `push:stand:1.5:front`), as before. Reading: a walking arm
+hits the torso step after step (t57 vx −0.10: 0.124 s of contact = 4 hits in a 4 s rung), so `hits` grows with walking time where
+`dur_s` stays small; no policy of the four has 0 outside the handover.
