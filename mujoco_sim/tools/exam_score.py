@@ -1053,7 +1053,61 @@ def enc_summary(enc, tilt_fail_deg=None, stands=None):
         out["pushes"].append(row)
     out["push_falls"] = sum(1 for r in out["pushes"] if not r["held"])
     out["push_pattern"] = (enc.get("timing") or {}).get("push_pattern")
+    imeta = {p["key"]: p for p in ((enc.get("patterns") or {}).get("info_patterns") or [])}
+    if imeta:   # 2026-11-23: P6 / P7, recorded only -- added after everything above is computed, so no scored key can see them
+        out["info"] = enc_info(by, imeta, b, raw, z_stand, tf)
     return out
+
+
+# INFORMATION patterns (2026-11-23, EXAM2_SPEC section 17; enc_patterns.INFO_PATTERNS): P6 = the robot's own left-right ankle-pitch gap
+# (o_L - o_R = -0.061 rad), P7 = its mirror. RECORDED ONLY: enc_summary's scored loop reads the record's 'patterns', these arrive as
+# 'info_patterns', so they enter no point, constraint, fall count, injection verdict or worst / mean. Every number is SIGNED and paired
+# with P0 of the same run (pattern - P0): roll + = right side down, pitch + = nose down (deg); drift in the heading frame, fwd / left (cm
+# over the 15 s stand); yaw + = counter-clockwise = to the left (deg/s); vy + = to the left, vx (mm/s); stagger = left foot minus right
+# foot, fore-aft in the base frame (cm, + = left foot ahead). The pair, the P1 / P2 trick: steer = (P6 - P7) / 2 = the response to the
+# gap's DIRECTION (0 = not steered by it; read on the left-right numbers: roll, drift_lat, yaw, vy, stagger), bias = (P6 + P7) / 2 = what
+# an ankle gap does whatever its side (read on the fore-aft numbers: pitch, drift_fwd, vx). Worked: walk_roll P6 +0.9, P7 -0.5 deg ->
+# steer +0.7 (the gap rolls the walk to the right), bias +0.2.
+INFO_SIGNED = {"stand": (("roll", "roll", 1.0), ("pitch", "pitch", 1.0), ("drift_fwd", "drift_fwd", 100.0), ("drift_lat", "drift_lat", 100.0),
+                         ("yaw_rate_deg_s", "yaw", 1.0), ("stagger", "stagger", 100.0)),
+               "walk": (("roll", "roll", 1.0), ("pitch", "pitch", 1.0), ("tilt", "tilt", 1.0), ("vy", "vy", 1000.0), ("vx", "vx", 1000.0),
+                        ("yaw_rate_deg_s", "yaw", 1.0))}
+
+
+def enc_info(by, imeta, base, raw, z_stand, tf):
+    """the information patterns -> {patterns: {key: {name, offsets, d {stand_roll, walk_yaw, ...: signed pattern - P0}, lifts_stand, fell,
+    missing, inj}}, pairs: {"P6-P7": {measured, steer {metric}, bias {metric}}}}; a pattern that fell / was not reached has no d"""
+    def sig(seg, phase):
+        r = raw(seg)
+        if r is not None and phase == "stand":
+            r["stagger"] = seg.get("stagger_mean")
+        return r
+    b_sig = {ph: sig(base.get(ph), ph) for ph in INFO_SIGNED}
+    res = {"patterns": {}, "pairs": {}}
+    for key, pm in imeta.items():
+        ph = by.get(key, {})
+        fell = [f"{n}: {r}" for n, r in ((n, _enc_hard(ph[n], z_stand, tf)) for n in ("pre", "settle", "stand", "walk") if n in ph) if r]
+        d = {}
+        for phase, rows in INFO_SIGNED.items():
+            cur, b0 = sig(ph.get(phase), phase), b_sig[phase]
+            for src, nm, k in rows:
+                if cur is not None and b0 is not None and cur.get(src) is not None and b0.get(src) is not None:
+                    d[f"{phase}_{nm}"] = round(k * (cur[src] - b0[src]), 3)
+        e, off = (ph.get("stand") or {}).get("enc") or {}, pm.get("offsets") or []
+        err = (round(max(abs(a - o) for a, o in zip(e["obs_minus_true"], off)), 5)
+               if e.get("obs_minus_true") and len(e["obs_minus_true"]) == len(off) else None)
+        res["patterns"][key] = {"name": pm.get("name"), "offsets": off, "d": d, "lifts_stand": sum((ph.get("stand") or {}).get("lifts") or [0]),
+                                "fell": fell, "missing": [n for n in ("stand", "walk") if n not in ph],
+                                "inj": {"err": err, "ok": err is not None and err <= ENC_INJ_TOL}}
+    ks = list(imeta)
+    for i in range(0, len(ks) - 1, 2):   # (P6, P7): a pattern and its mirror, in the file's order
+        p, q = res["patterns"][ks[i]], res["patterns"][ks[i + 1]]
+        ok = not (p["fell"] or q["fell"] or p["missing"] or q["missing"]) and p["inj"]["ok"] and q["inj"]["ok"]
+        both = [m for m in p["d"] if m in q["d"]]
+        res["pairs"][f"{ks[i]}-{ks[i + 1]}"] = {"measured": ok,
+                                                "steer": {m: round((p["d"][m] - q["d"][m]) / 2, 3) for m in both} if ok else None,
+                                                "bias": {m: round((p["d"][m] + q["d"][m]) / 2, 3) for m in both} if ok else None}
+    return res
 
 
 def enc_values(es):

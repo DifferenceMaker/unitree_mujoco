@@ -181,6 +181,29 @@ if a.exam in ("2", "3"):   # EXAM #2 (2026-10-30): score by quality (exam_score.
                      f"(tools/exam_score.py E3_REV3_LADDER_TOPS; vy +-0.30): {nr} rungs; walks_* / track_* / track_floor_* count these rungs, "
                      "track_floor_wz08 reads the wz tops +-0.60; rev-3 scores do not compare with rev 2." if R3 else "")
                   + "\n\n" + "\n".join(el) + "\n")
+        # 2026-11-23: Test 6 INFORMATION patterns (P6 = the robot's ankle-pitch gap, P7 = its mirror; exam_score.enc_info): recorded, never scored
+        il = []
+        for nm, sc, *_ in R:
+            inf = (sc.get("enc") or {}).get("info") or {}
+            if not inf.get("patterns"):
+                continue
+            P_ = inf["patterns"]; pr = next(iter((inf.get("pairs") or {}).values()), {})
+            p6, st_, bi = (P_.get("P6") or {}).get("d") or {}, pr.get("steer") or {}, pr.get("bias") or {}
+            bad = "; ".join(f"{k}: " + ", ".join(v["fell"] + [f"missing {m}" for m in v["missing"]] + ([] if v["inj"]["ok"] else ["injection not verified"]))
+                            for k, v in P_.items() if v["fell"] or v["missing"] or not v["inj"]["ok"]) or "ok"
+            il.append(f"| {nm} | {bad} | {g(p6.get('walk_roll'))} · {g(p6.get('walk_pitch'))} · {g(p6.get('walk_yaw'))} · {g(p6.get('walk_vy'), 0)} "
+                      f"| {g(p6.get('stand_roll'))} · {g(p6.get('stand_pitch'))} · {g(p6.get('stand_stagger'), 1)} "
+                      f"| {g(st_.get('walk_roll'))} · {g(st_.get('walk_yaw'))} · {g(st_.get('walk_vy'), 0)} · {g(st_.get('stand_stagger'), 1)} "
+                      f"| {g(bi.get('walk_pitch'))} · {g(bi.get('walk_vx'), 0)} · {g(bi.get('stand_drift_fwd'), 1)} "
+                      f"| {(P_.get('P6') or {}).get('lifts_stand')} / {(P_.get('P7') or {}).get('lifts_stand')} |")
+        if il:
+            block += ("\nTEST 6 INFORMATION PATTERNS (2026-11-23, results/EXAM2_SPEC.md section 17; RECORDED, NOT SCORED): P6 = the robot's own ankle-pitch gap "
+                      "(left minus right -0.061 rad = -3.5 deg, split half / half), P7 = its mirror, each after a walk on perfect encoders, run after the offset pushes. "
+                      "Every number = pattern minus P0 of the same run, signed: roll + = right side down, pitch + = nose down (deg), yaw + = to the left (deg/s), "
+                      "vy + = to the left, vx (mm/s), stagger = left foot minus right foot fore-aft (cm, + = left ahead), drift fwd (cm over the stand). "
+                      "steer = (P6 - P7) / 2 = the response to the gap's side; bias = (P6 + P7) / 2 = what any ankle gap does.\n\n"
+                      "| policy | P6 / P7 measured | P6 walk: roll · pitch · yaw · vy | P6 stand: roll · pitch · stagger | steer: walk roll · yaw · vy · stand stagger "
+                      "| bias: walk pitch · vx · stand drift fwd | stand lifts P6 / P7 |\n|" + "---|" * 7 + "\n" + "\n".join(il) + "\n")
     print(block)
     open(f"{EX}/EXAM.md", "w").write(block)
     with open(f"{SIM}/results/EXAM.md", "a") as fh:

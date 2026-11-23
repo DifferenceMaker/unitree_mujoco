@@ -1154,3 +1154,49 @@ ladders bal_settle / the 60 s stand / 62 rungs / 6 stops / walk_pre / the 120 s 
 without a `self_contact` dict at all is a `reset` after a push fall (t44 `push:stand:1.5:front`), as before. Reading: a walking arm
 hits the torso step after step (t57 vx −0.10: 0.124 s of contact = 4 hits in a 4 s rung), so `hits` grows with walking time where
 `dur_s` stays small; no policy of the four has 0 outside the handover.
+
+## 17. Test 6 information patterns P6 / P7: the robot's ankle-pitch gap (2026-11-23, operator-approved) — recorded, NOT scored
+Why: no Test 6 pattern had the robot's own error shape. P5 puts the measured ankle-pitch size on BOTH ankles the same way (a fore-aft,
+common-mode error); the robot's ankle pitch is a LEFT-RIGHT gap: the left reads ~3.5 deg more negative than the right (11-02: the ankle
+reading -3.06 deg unloaded; the loaded leg chain -3.3 .. -3.9 deg on 10-08). With the pair split into $c = (o_L + o_R)/2$ and
+$d = o_L - o_R$: P5 has $c = +0.0305$, $d = 0$; the robot has $d \approx -0.061$ rad. Operator: "Does the error steer it?" was the
+question Test 6 could not answer. Same exam, same rev, same scores: no metric, weight, constraint, calibration or version changed
+(`meta.score.version` 7, `meta.exam_rev` 3); a record without `enc.info` is an older record, not a failed one.
+- **Patterns** (`tools/enc_patterns.py` `INFO_PATTERNS`, kept OUT of `PATTERNS`): P6 `ankle_gap` = L ankle pitch -0.0305, R +0.0305 rad
+  ($d = -0.061$, $c = 0$; only $d$ is measured, half / half = the minimum-norm split, table C's rule); P7 `ankle_gap_mirror` = P6 mirrored
+  ($d = +0.061$). Everything else 0. `--check` verifies: only the two ankle pitches, $c = 0$, $d$ = `ANKLE_GAP`, P7 mirrored = P6.
+- **Where they run** (Aspired MM_rig `homing_commander.enc_segments`): AFTER the offset pushes, before `enc:off`, so Tests 0-5, P0..P5,
+  the P5 repeats and the 8 offset pushes run exactly as before. Each: `enc:<P>:pre` (8 s walk at 0.30 on PERFECT encoders, the history
+  P0 had) -> `settle` 4 s -> `stand` 15 s -> `walk` 19 s (measured after 4 s). +92 s of sim, ~+15 s of wall per policy. A fall: reset,
+  the next information pattern.
+- **Scorer** (`exam_score.enc_info`, called at the end of `enc_summary` from the record's `patterns.info_patterns`): `meta.score.enc.info`
+  = per pattern the SIGNED differences vs P0 of the same run (stand: roll, pitch, drift_fwd / drift_lat cm, yaw deg/s, stagger cm;
+  walk: roll, pitch, tilt, vy / vx mm/s, yaw), falls, missing, the injection check; per pair steer $= (P6 - P7)/2$ (the response to the
+  gap's side; read the left-right numbers) and bias $= (P6 + P7)/2$ (what any ankle gap does; read the fore-aft numbers). Signs: roll + =
+  right side down, pitch + = nose down, yaw + = to the left, vy + = to the left, stagger = left foot minus right foot fore-aft (+ = left
+  ahead). They enter no point, constraint, fall count, injection verdict or worst / mean. `exam_report.py` adds a table under the Test 6 one.
+
+### 17.1 Validation (2026-11-23, `p6p7_ref_2026-11-23_16-49-51`: `exam.sh --no-milestone --parallel 4 --no-pin --seed 1 --n 10`, rev 3, ff on, balance p16c_sw_enc01, 8 min 42 s)
+(a) Nothing scored moved: all 347 stored Exam #3 records re-score byte-identically with the new `exam_score.py` (the committed one as the
+reference, the same calibration files); the four new records against the stored seed-1 records: 0 differing leaves of 234 443 - 252 029
+except the 15 `traj_file` names (Tests 0-5, the 44 Test 6 segments before `enc:off`, and `meta.score` without `enc.info`), same scores.
+(b) Does P6 reproduce the robot? The four robot-tested policies (robot: 1 Hz LEAN log after the switch, free driving, different commands
+per run, minus the balance policy's own reading before the switch, ~+1 deg = the IMU's level; the walking mean's uncertainty
+$\sigma/\sqrt{n}$ = 0.25 - 0.45 deg):
+
+| policy | score | sim P6 walk roll | sim P7 walk roll | sim P6 walk vy mm/s | sim P6 stand roll | robot walk roll - balance (n s) | robot stand roll - balance |
+|---|---|---|---|---|---|---|---|
+| lm7s_enc02 | 65.1 | **+0.62** | -1.07 | **+13** | +0.80 | **+0.20** (40) | +0.03 |
+| s5_t94 | 68.9 | +1.15 | -1.08 | -37 | +0.94 | +0.50 (18) | +0.14 |
+| s5_t58 | 70.0 | +1.01 | -0.88 | -39 | +1.07 | +0.86 (22) | +0.43 |
+| lm7r_encup_t28w | 63.1 | +1.09 | -1.00 | -35 | +0.82 | -0.13 (40, 11-20) | +0.53 |
+
+Reading: (1) DIRECTION: the robot-shaped gap rolls every policy to the RIGHT (+0.6 .. +1.15 deg walking, +0.8 .. +1.1 standing) and its
+mirror to the left by about the same: the first sim pattern that reproduces the side of the robot's leftover lean. (2) SEPARATION: the
+robot's least-leaning walker of 11-23 (lm7s_enc02) is the least steered in the sim, in roll (+0.62 vs +1.01 .. +1.15) and in sideways
+drift (+13 mm/s vs -35 .. -39 = drifting right). t58 / t94 / encup_t28w sit within 0.14 deg of each other in the sim; the robot cannot
+separate t58 from t94 either (inside its noise). encup_t28w's robot walk (11-20, another session and command set) does not fit; its
+standing lean (+0.53, 53 of 139 s above 2 deg) does. Four points: a coarse check, not a calibration. Use: P6 walk roll (and P6 walk vy)
+as the RECORDED read of how much the robot's ankle gap steers a policy; score nothing from it until more robot runs (the standardized
+walking protocol + bags) confirm the ranking. The real2sim bag fit is the way to a per-joint, per-side pattern (the split of $d$, and
+whether an encoder offset is the right model at all: table D's -2.0 / +2.0 correction made the robot worse on 11-02).

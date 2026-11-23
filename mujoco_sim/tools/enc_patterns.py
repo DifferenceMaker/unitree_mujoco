@@ -32,6 +32,18 @@ Patterns (P0 first: the paired baseline every other pattern is compared with, sa
                    enc_stand_drift / enc_stand_lifts and stability points) and the 8 offset pushes run under it. The stress flag below
                    is how the commander and the scorer find it; keep it the LAST pattern (the pushes follow its walk).
 
+INFORMATION patterns (2026-11-23, results/EXAM2_SPEC.md section 17; INFO_PATTERNS below, NOT in PATTERNS): RECORDED, NEVER SCORED. The
+commander runs them after the offset pushes, so Tests 0-5, P0..P5 and the pushes run exactly as before, and the scorer reads them into
+meta.score.enc.info only (no point, constraint, fall count or injection verdict).
+  P6 ankle_gap     the robot's own ankle-pitch shape: the LEFT ankle reads ~3.5 deg more negative than the right (11-02: the ankle reading
+                   -3.06 deg unloaded; the loaded leg chain -3.3 .. -3.9 deg on 10-08), a DIFFERENTIAL sagittal error. With the pair split
+                   into c = (o_L + o_R) / 2 and d = o_L - o_R: P5 has c = +0.0305, d = 0 (both feet tipped the same way); P6 has c = 0,
+                   d = -0.061 rad (one foot tipped against the other). Only d is measured; the half / half split is the minimum-norm guess
+                   (table C's rule), and table D's -2.0 / +2.0 correction was rejected on the robot (11-02), so the shape is a hypothesis
+                   that the robot readings must confirm before any P6 number is scored.
+  P7 ankle_gap_mirror   P6 mirrored left <-> right (d = +0.061). (P6 - P7) / 2 = the response to the gap's direction (the steer),
+                   (P6 + P7) / 2 = what an ankle gap does whatever its side (the bias) -- the P1 / P2 trick.
+
     python3 tools/enc_patterns.py            # print the table (mrad)
     python3 tools/enc_patterns.py --check    # re-draw P3 / P4 from SEED, check the mirror and the band; exit 1 on a mismatch
 """
@@ -90,14 +102,34 @@ PATTERNS = [
     ("P4", "rand_b", _full(_RAND_B), False),
     ("P5", "resid_full", _resid(1.0), True),
 ]
-BY_KEY = {p[0]: p for p in PATTERNS}
+
+# the INFORMATION patterns (docstring; recorded, never scored): the robot's ankle-pitch gap, d = o_L - o_R, split half / half
+ANKLE_GAP = round(-2.0 * RESID["ankle_pitch"], 5)   # rad: -0.061 = the left ankle reads 3.5 deg more negative than the right
+
+
+def _ankle_gap(d):
+    v = [0.0] * 13
+    v[JOINTS.index("L_ankle_pitch")], v[JOINTS.index("R_ankle_pitch")] = d / 2.0, -d / 2.0
+    return _full(v)
+
+
+INFO_PATTERNS = [
+    ("P6", "ankle_gap", _ankle_gap(ANKLE_GAP), False),                # o_L -0.0305, o_R +0.0305: the robot's shape
+    ("P7", "ankle_gap_mirror", mirror(_ankle_gap(ANKLE_GAP)), False),  # o_L +0.0305, o_R -0.0305: the same gap on the other side
+]
+BY_KEY = {p[0]: p for p in PATTERNS + INFO_PATTERNS}
+
+
+def _rows(pats, **extra):
+    return [dict({"key": k, "name": n, "stress": s, "offsets": v[:13], "max_abs": max(abs(x) for x in v),
+                  "norm": round(sum(x * x for x in v) ** 0.5, 5)}, **extra) for k, n, v, s in pats]
 
 
 def meta():
-    """what a record carries about the patterns (the numbers themselves, so a record is readable without this file)"""
-    return {"band": BAND, "seed": SEED, "joints": JOINTS[:13],
-            "patterns": [{"key": k, "name": n, "stress": s, "offsets": v[:13], "max_abs": max(abs(x) for x in v),
-                          "norm": round(sum(x * x for x in v) ** 0.5, 5)} for k, n, v, s in PATTERNS]}
+    """what a record carries about the patterns (the numbers themselves, so a record is readable without this file). 'patterns' = the
+    scored set exactly as before 2026-11-23; 'info_patterns' = the recorded-only set (the scorer keeps them out of every point)"""
+    return {"band": BAND, "seed": SEED, "joints": JOINTS[:13], "patterns": _rows(PATTERNS),
+            "info_patterns": _rows(INFO_PATTERNS, info=True), "ankle_gap": ANKLE_GAP}
 
 
 def wire(key):
@@ -125,6 +157,16 @@ def check():
             ok = False; print(f"{k}: outside the band {BAND}")
     if mirror(BY_KEY["P2"][2]) != BY_KEY["P1"][2]:
         ok = False; print("P2 mirrored is not P1")
+    iL, iR = JOINTS.index("L_ankle_pitch"), JOINTS.index("R_ankle_pitch")
+    for k, n, v, s in INFO_PATTERNS:   # only the two ankle pitches, d = o_L - o_R = +-ANKLE_GAP, c = 0, never the stress pattern
+        if len(v) != N_MOTOR or s or any(x for i, x in enumerate(v) if i not in (iL, iR)) or abs(v[iL] + v[iR]) > 1e-9:
+            ok = False; print(f"{k}: must carry the two ankle pitches only, opposite and equal (c = 0), and no stress flag")
+    if abs(BY_KEY["P6"][2][iL] - BY_KEY["P6"][2][iR] - ANKLE_GAP) > 1e-9:
+        ok = False; print(f"P6: d = o_L - o_R must be {ANKLE_GAP}")
+    if mirror(BY_KEY["P7"][2]) != BY_KEY["P6"][2]:
+        ok = False; print("P7 mirrored is not P6")
+    if {p[0] for p in PATTERNS} & {p[0] for p in INFO_PATTERNS}:
+        ok = False; print("an information pattern shares a key with a scored one")
     print("check " + ("OK" if ok else "FAILED"))
     return ok
 
@@ -133,7 +175,8 @@ if __name__ == "__main__":
     if "--check" in sys.argv:
         sys.exit(0 if check() else 1)
     print(f"encoder offset patterns, mrad (reported = true + offset); band +-{1000 * BAND:g} mrad, seed {SEED}")
-    print(f"{'joint':15s}" + "".join(f"{k + ' ' + n:>17s}" for k, n, _, _ in PATTERNS))
+    ALL = PATTERNS + INFO_PATTERNS   # P6 / P7 = information only (recorded, never scored)
+    print(f"{'joint':15s}" + "".join(f"{k + ' ' + n:>21s}" for k, n, _, _ in ALL))
     for i in ENC_JOINTS:
-        print(f"{JOINTS[i]:15s}" + "".join(f"{1000 * v[i]:17.1f}" for _, _, v, _ in PATTERNS))
-    print(f"{'|max| / norm':15s}" + "".join(f"{f'{1000 * max(abs(x) for x in v):.1f} / {1000 * sum(x * x for x in v) ** 0.5:.1f}':>17s}" for _, _, v, _ in PATTERNS))
+        print(f"{JOINTS[i]:15s}" + "".join(f"{1000 * v[i]:21.1f}" for _, _, v, _ in ALL))
+    print(f"{'|max| / norm':15s}" + "".join(f"{f'{1000 * max(abs(x) for x in v):.1f} / {1000 * sum(x * x for x in v) ** 0.5:.1f}':>21s}" for _, _, v, _ in ALL))
