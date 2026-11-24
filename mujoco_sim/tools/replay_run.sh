@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # replay_run.sh -- replay a robot run's command timeline CLOSED-LOOP in a lock-step rig (real2sim phase 1, 2026-11-24).
-#   bash tools/replay_run.sh <replay_plan.json> [--enc zero|P1..P7|"<27 rad>"] [--walk NAME] [--instance 20] [--tag NAME] [--start "-8 0 180"]
+#   bash tools/replay_run.sh <replay_plan.json> [--enc zero|P1..P7|"<27 rad>"] [--walk NAME] [--instance 20] [--tag NAME] [--start "-8 0 180"] [--record]
+# --record: also the sim's full state at 50 Hz (tools/sim_state_recorder.py on this instance's DDS domain -> state.bin / state.json:
+#   t, seq, base xyz, base quat wxyz, 27 joints) for a kinematic render (tools/replay_video.py).
 # <replay_plan.json> = tools/replay_plan.py's output (the robot's commands after the policy switch + its 1 Hz LEAN samples).
 # The rig runs the SAME walk policy (--walk overrides the vendored folder name, e.g. the robot's s5_t58 = the rig's s5_stillness_t58)
 # after the exam's engagement (balance settle -> switch), deterministic like Exam #3 rev 2+ (LOCKSTEP_DET, the plan queued at start-up,
@@ -13,9 +15,9 @@ set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; ASPIRED_W="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}"
 PLAN="${1:-}"; [[ -f "$PLAN" ]] || { sed -n '2,13p' "$0"; exit 1; }; shift
-ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"
+ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0
 while [[ $# -gt 0 ]]; do case "$1" in --enc) ENC="$2"; shift 2;; --walk) WALK="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
-  --start) START="$2"; shift 2;; *) echo "unknown arg: $1"; exit 1;; esac; done
+  --start) START="$2"; shift 2;; --record) RECORD=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
 rd() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$PLAN" "$1"; }
 WALK="${WALK:-$(rd walk)}"; BAL="$(rd balance)"; SPEC="$(rd spec)"; DUR="$(rd duration)"
 for p in "$WALK" "$BAL"; do [[ -f "$ASPIRED_W/MovementModule/policy/$p/policy.onnx" ]] || { echo "FATAL: policy '$p' is not vendored in $ASPIRED_W/MovementModule/policy (use --walk NAME)"; exit 2; }; done
@@ -40,6 +42,11 @@ if [[ "$ENCW" != "zero" ]]; then
   for i in $(seq 1 60); do [[ -p "$FIFO" ]] && pgrep -x unitree_mujoco >/dev/null && break; sleep 0.5; done
   sleep 2; echo "enc $ENCW" > "$FIFO"; echo ">>> sent to the sim: enc ${ENCW:0:60}..."
 fi
+REC_PID=""
+if [[ $RECORD -eq 1 ]]; then
+  "${TV_PY:-$HOME/miniconda3/envs/tv/bin/python}" "$SIM/tools/sim_state_recorder.py" --domain "$((1 + K))" --out "$OUT/state" > "$OUT/state_rec.log" 2>&1 &
+  REC_PID=$!
+fi
 TO=$(python3 -c "print(int(120 + float('$DUR') * 1.2))")
 for i in $(seq 1 $((TO * 2))); do
   [[ "$(wc -l < "$JL")" -gt "$n0" ]] && break
@@ -59,6 +66,7 @@ print(f">>> record: {r.get('result')}  t {r.get('t_total')} s  falls {[(f.get('s
       f" | sim [ENC] lines {len(enc)}" + (f" (last: {enc[-1].strip()[:90]})" if enc else ""))
 PY
 else echo "!! no record within $TO s"; rc=3; fi
+[[ -n "$REC_PID" ]] && { kill -INT "$REC_PID" 2>/dev/null; sleep 1; }
 bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1
 cp "$PLAN" "$OUT/replay_plan.json"; echo "$ENCW" > "$OUT/enc.txt"; echo "$ENC" > "$OUT/enc_label.txt"
 echo ">>> $OUT"; exit $rc
