@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # replay_run.sh -- replay a robot run's command timeline CLOSED-LOOP in a lock-step rig (real2sim phase 1, 2026-11-24).
 #   bash tools/replay_run.sh <replay_plan.json> [--enc zero|P1..P7|"<27 rad>"] [--walk NAME] [--instance 20] [--tag NAME] [--start "-8 0 180"] [--record]
+#                            [--scene <variant scene>] [--delay <frames>] [--cap <frac>] [--r2s]
+# PLANT VARIANTS (2026-11-25, the motor-model check): --scene = a scene written by tools/plant_variant.py (joint friction / damping),
+#   --delay = the sim's wire delay in 2 ms frames (rig default 2 = 4 ms; the robot's measured state -> torque loop is ~12 ms = 6),
+#   --cap = the Bridge's TAU CAP fraction (default 0.6; 10 = off). Any of them (or --r2s alone) runs the rig through a PATCHED COPY of
+#   the launchers (.r2s_homing.sh / .r2s_loco_switch.sh, rebuilt from the originals on every call): the copy hands the scene to the sim
+#   with -s and never writes simulate/config.yaml, so a variant can not leak into an exam rig launching at the same time; the exam's
+#   own launchers are not edited. All three are per-run arguments, never exported (memory: sim-rig-plant-variant-leak).
 # --record: also the sim's full state at 50 Hz (tools/sim_state_recorder.py on this instance's DDS domain -> state.bin / state.json:
 #   t, seq, base xyz, base quat wxyz, 27 joints) for a kinematic render (tools/replay_video.py).
 # <replay_plan.json> = tools/replay_plan.py's output (the robot's commands after the policy switch + its 1 Hz LEAN samples).
@@ -15,9 +22,10 @@ set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; ASPIRED_W="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}"
 PLAN="${1:-}"; [[ -f "$PLAN" ]] || { sed -n '2,13p' "$0"; exit 1; }; shift
-ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0
+ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0; SCENE=""; DELAY=""; CAP=""; R2S=0
 while [[ $# -gt 0 ]]; do case "$1" in --enc) ENC="$2"; shift 2;; --walk) WALK="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
-  --start) START="$2"; shift 2;; --record) RECORD=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
+  --start) START="$2"; shift 2;; --record) RECORD=1; shift;; --scene) SCENE="$2"; R2S=1; shift 2;; --delay) DELAY="$2"; R2S=1; shift 2;;
+  --cap) CAP="$2"; R2S=1; shift 2;; --r2s) R2S=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
 rd() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$PLAN" "$1"; }
 WALK="${WALK:-$(rd walk)}"; BAL="$(rd balance)"; SPEC="$(rd spec)"; DUR="$(rd duration)"
 for p in "$WALK" "$BAL"; do [[ -f "$ASPIRED_W/MovementModule/policy/$p/policy.onnx" ]] || { echo "FATAL: policy '$p' is not vendored in $ASPIRED_W/MovementModule/policy (use --walk NAME)"; exit 2; }; done
@@ -28,13 +36,23 @@ case "$ENC" in
 esac
 TAG="${TAG:-${WALK}_$(tr -c 'A-Za-z0-9\n' '_' <<< "${ENC:0:12}")}"; OUT="$SIM/logs/replay/$TAG"; mkdir -p "$OUT"
 export LOCOSW_INSTANCE="$K"
+LAUNCH="run_mujoco_homing.sh"; PLANT_ENV=()
+if [[ $R2S -eq 1 ]]; then
+  [[ -n "$TAG" ]] || { echo "FATAL: a plant variant needs its own --tag"; exit 2; }
+  [[ -z "$SCENE" || -f "$SIM/../unitree_robots/h1_2/$SCENE" ]] || { echo "FATAL: scene $SCENE not in unitree_robots/h1_2 (tools/plant_variant.py writes it)"; exit 2; }
+  python3 "$SIM/tools/r2s_launcher.py" || exit 2
+  LAUNCH=".r2s_homing.sh"
+  [[ -n "$SCENE" ]] && PLANT_ENV+=(LOCOSW_SCENE="$SCENE"); [[ -n "$DELAY" ]] && PLANT_ENV+=(SIM_LOCKSTEP_ACT_DELAY_FRAMES="$DELAY"); [[ -n "$CAP" ]] && PLANT_ENV+=(BRIDGE_TAU_CAP_FRAC="$CAP")
+  echo "scene=${SCENE:-rig default} delay_frames=${DELAY:-2} tau_cap_frac=${CAP:-0.6}" > "$OUT/plant.txt"
+  echo ">>> PLANT VARIANT ACTIVE: $(cat "$OUT/plant.txt") (patched launcher copy, config.yaml untouched)"
+fi
 SFX="_$K"; JL="$SIM/logs/staircase$SFX.jsonl"; L="$SIM/logs/stack_locosw_latest$SFX.log"; FIFO="$SIM/logs/.sim_stdin$SFX"
 echo "script $START $SPEC" > "$OUT/plan.txt"
 bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; sleep 1
 touch "$JL"; n0=$(wc -l < "$JL"); link0="$(readlink "$L" 2>/dev/null)"
 echo ">>> replay $TAG: $WALK (balance $BAL), ${DUR} s of commands, enc ${ENC:0:40}, instance $K"
 (cd "$SIM" && LOCKSTEP_DET=1 LOCKSTEP_DET_FF=1 HOMING_TEST_RESET=1 HOMING_ROWS_LEAN=1 HOMING_PLAN_FILE="/unitree_mujoco/mujoco_sim/logs/replay/$TAG/plan.txt" \
-   HOMING_WALK="$WALK" HOMING_BALANCE="$BAL" LOCOSW_LOCKSTEP=1 HOMING_SEED=1 METRICS=0 bash run_mujoco_homing.sh > "$OUT/rig.log" 2>&1 &)
+   HOMING_WALK="$WALK" HOMING_BALANCE="$BAL" LOCOSW_LOCKSTEP=1 HOMING_SEED=1 METRICS=0 env "${PLANT_ENV[@]}" bash "$LAUNCH" > "$OUT/rig.log" 2>&1 &)
 for i in $(seq 1 60); do [[ "$(readlink "$L" 2>/dev/null)" != "$link0" ]] && break; sleep 1; done
 # the offsets go in as soon as the sim reads its stdin (long before the plan's first frame at sim 40 s): the balance policy stands on
 # the miscalibrated robot too, as on the real one
@@ -59,6 +77,7 @@ if [[ "$(wc -l < "$JL")" -gt "$n0" ]]; then
   TF="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('traj_file') or '')" "$OUT/record.json")"
   [[ -n "$TF" && -f "$SIM/logs/homing_traj$SFX/$TF" ]] && cp "$SIM/logs/homing_traj$SFX/$TF" "$OUT/rows.csv"
   ML="$(ls -t "$SIM"/logs/mujoco_locosw_*"$SFX".log 2>/dev/null | head -1)"; [[ -n "$ML" ]] && grep -a '^\[ENC\]' "$ML" > "$OUT/enc_sim.log"
+  [[ $R2S -eq 1 && -n "$ML" ]] && grep -a -m3 -i 'scene\|act delay\|delay' "$ML" >> "$OUT/plant.txt"   # what the sim itself says it loaded
   python3 - "$OUT/record.json" "$OUT/enc_sim.log" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1])); enc = [l for l in open(sys.argv[2])] if len(sys.argv) > 2 else []
