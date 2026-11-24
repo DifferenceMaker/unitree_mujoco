@@ -113,15 +113,18 @@ class Kin:
         return out
 
 
-def robot_state(R, pos="legodo", hz=100.0, anchor=None, kin=None):
+def robot_state(R, pos="legodo", hz=100.0, anchor=None, kin=None, q_off=None):
     """the robot's kinematic qpos on the replay clock: t[n], Q[n, 34] (pelvis xyz, pelvis quat wxyz, 27 joints) at hz, + info.
-    anchor = (x, y, yaw) puts the robot's t = 0 pose there (the first sim's), so light and floor read alike at the start"""
+    anchor = (x, y, yaw) puts the robot's t = 0 pose there (the first sim's), so light and floor read alike at the start.
+    q_off[27] = an extra encoder offset (reported = true + offset): the joints become q - q_off (tools/replay_openloop.py --d)"""
     B, t_sw = R["B"], R["align"]["t_switch"]
     t_src = B["ji_t"] - t_sw
     keep = np.concatenate([[True], np.diff(t_src) > 0])
     t_src = t_src[keep]
     t = np.arange(math.ceil(t_src[0] * hz) / hz, t_src[-1], 1.0 / hz)
     q = np.stack([np.interp(t, t_src, B["ji_q"][keep, j].astype(np.float64)) for j in range(27)], axis=1)
+    if q_off is not None:
+        q = q - np.asarray(q_off, np.float64)[None, :]
     qi = B["ji_quat"][keep].astype(np.float64)
     qi = qi * np.sign(np.sum(qi * qi[0], axis=1))[:, None]           # one hemisphere (q and -q are the same rotation)
     quat = np.stack([np.interp(t, t_src, qi[:, k]) for k in range(4)], axis=1)

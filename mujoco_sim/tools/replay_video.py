@@ -32,6 +32,7 @@ A third panel ("sim, pre-bag fit=logs/replay/<dir>") is one more label=dir argum
 import argparse
 import math
 import os
+import json
 import subprocess
 import sys
 import time
@@ -171,7 +172,7 @@ def pick_window(reps, span, robot=None, segs=None, min_moving=0.3, step=0.5):
     return a0, a0 + span, sc, mean_d
 
 
-def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, robot_base=None, robot_note=""):
+def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, robot_base=None, robot_note="", overlays=None, marks=None):
     """the chart band as two RGB images (full, future-faded) + pixel maps: x(t), y_roll(v), y_pitch(v), the axes' pixel boxes"""
     import matplotlib
     matplotlib.use("Agg")
@@ -184,10 +185,10 @@ def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, ro
         return [L / W, 1 - (y_top_px + h_px) / Hc, (W - L - Rm) / W, h_px / Hc]
     axr = fig.add_axes(rect(top_leg + top_ph, ah))
     axp = fig.add_axes(rect(top_leg + top_ph + ah + gap, ah), sharex=axr)
-    h, l = rf.draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=True, robot=robot, blocks=blocks)
+    h, l = rf.draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=True, robot=robot, blocks=blocks, overlays=overlays, marks=marks)
     plt.setp(axr.get_xticklabels(), visible=False)
     order = [len(h) - 1] + list(range(len(h) - 1))
-    l = [l[i] + ("  (1 s mean; faint = 10 Hz)" if i != len(h) - 1 else "") for i in order]
+    l = [l[i] + ("  (1 s mean; faint = 10 Hz)" if 0 <= i < len(reps) else "") for i in order]
     fig.legend([h[i] for i in order], l, loc="upper left", bbox_to_anchor=(L / W, 1.0), ncol=len(h), frameon=False, fontsize=11,
                handlelength=2.0, columnspacing=2.2, markerscale=1.6, borderaxespad=0.2)
     if robot is not None:
@@ -247,7 +248,7 @@ def main():
     from PIL import Image, ImageDraw, ImageFont
 
     pairs = rf.parse_pairs(a.pairs)
-    kinds = ["bag" if d.startswith("bag:") else "sim" for _, d in pairs]
+    kinds = ["bag" if d.startswith("bag:") else "ol" if d.startswith("ol:") else "sim" for _, d in pairs]
     if kinds.count("bag") > 1:
         sys.exit("one robot bag per video")
     sim_pairs = [(l, d) for (l, d), k in zip(pairs, kinds) if k == "sim"]
@@ -284,6 +285,16 @@ def main():
             print(f"[state] {lab}: {info['n']} rows, clock offset {info['offset']:.3f} s (pelvis rms {info['rms_m']:.1e} m), seq gaps "
                   f"{info['seq_gaps']}, replay t {t[0]:.1f} .. {t[-1]:.1f} s, falls {r['falls']}")
             panels.append({"kind": "sim", "label": lab, "hex": rf.SERIES[si % len(rf.SERIES)], "state": (t, Q), "rep": r})
+            si += 1
+        elif k == "ol":
+            z = np.load(os.path.join(os.path.expanduser(d[3:]), "state.npz"))
+            meta = json.loads(str(z["meta"]))
+            if R is not None and meta["bag"] != R["bag"]:
+                sys.exit(f"the open-loop run {d} is of {meta['bag']}, not of {R['bag']}")
+            panels.append({"kind": "ol", "label": lab, "hex": rf.SERIES[si % len(rf.SERIES)], "state": (z["t"], z["Q"]), "rep": None,
+                           "S": z["S"], "syncs": z["syncs"], "meta": meta})
+            print(f"[state] {lab}: open loop ({meta['mode']}, window {meta['window']:g} s, d {meta['d']:+.3f}), {len(z['t'])} rows, "
+                  f"{len(z['syncs'])} re-syncs, replay t {z['t'][0]:.1f} .. {z['t'][-1]:.1f} s")
             si += 1
         else:
             panels.append({"kind": "bag", "label": lab, "hex": rf.ROBOT, "state": None, "rep": None})
@@ -332,11 +343,28 @@ def main():
     pos_note = ("position estimated (leg odometry)" if a.robot_pos == "legodo" else "shown in place") if R else ""
     robot_note = (f"Robot position: {'leg odometry' if a.robot_pos == 'legodo' else 'held in place'} (/dog_odom is all zero)."
                   if R else "")
-    chart, chart_faded, xmap, ymr, ymp, boxes = make_chart(reps, [l for l, _ in sim_pairs], t0, t1, W, Hc, robot=robot, blocks=blocks,
-                                                           robot_base=R["base"] if R else None, robot_note=robot_note)
+    if any(p["kind"] == "ol" for p in panels):
+        robot_note = "Open loop: minus the robot's baseline; ticks / lines = re-syncs."
+    base = R["base"] if R else (0.0, 0.0)
+    overlays, marks = [], None
+    for p in panels:
+        if p["kind"] != "ol":
+            continue
+        S, T = p["S"], p["state"][0]
+        brk = np.nonzero(np.diff(S[:, 4]) != 0)[0] + 1                 # a re-sync: break the line (the snap back is the gap)
+        ins = lambda v: np.insert(v.astype(float), brk, np.nan)
+        p["ol_roll"], p["ol_pitch"] = S[:, 0] - base[0], S[:, 1] - base[1]
+        overlays.append({"t": ins(T), "roll": ins(p["ol_roll"]), "pitch": ins(p["ol_pitch"]), "color": p["hex"], "lw": 1.3,
+                         "label": p["label"].split(" (")[0] + f" (raw 100 Hz, re-synced every {p['meta']['window']:g} s: ticks)"})
+        marks = {"times": p["syncs"], "color": p["hex"]}
+    chart, chart_faded, xmap, ymr, ymp, boxes = make_chart(reps, [l.split(" (")[0] for l, _ in sim_pairs], t0, t1, W, Hc, robot=robot,
+                                                           blocks=blocks, robot_base=R["base"] if R else None, robot_note=robot_note,
+                                                           overlays=overlays, marks=marks)
     f_lab = ImageFont.truetype(FONT_B, 27); f_small = ImageFont.truetype(FONT, 16); f_g = ImageFont.truetype(FONT, 15)
     f_gb = ImageFont.truetype(FONT_B, 18); f_gm = ImageFont.truetype(FONT_M, 18)
     f_hdr = ImageFont.truetype(FONT, 22); f_hdr_m = ImageFont.truetype(FONT_M, 22); f_hdr_b = ImageFont.truetype(FONT_B, 22)
+    fonts_lab = [ImageFont.truetype(FONT_B, z) for z in (27, 25, 23, 22)]; f_sub = ImageFont.truetype(FONT, 14)
+    f_lab2 = ImageFont.truetype(FONT_B, 21)     # the head of a two-line label
     ink, ink2, surf = hex_rgb(rf.INK), hex_rgb(rf.INK2), hex_rgb(rf.SURFACE)
     rob1 = reps[0] if reps else None
 
@@ -352,13 +380,13 @@ def main():
         i = int(np.searchsorted(rob1["rob_t"], t, side="right")) - 1
         return (None, None) if i < 0 else (float(rob1["rob_roll"][i]), float(rob1["rob_pitch"][i]))
 
-    def gauge(dr, x0, y0, rows):
+    def gauge(dr, x0, y0, rows, what="1 s"):
         """roll gauge, needle x10: 0 = up, + (right side down) = clockwise, as the robot seen from behind; ticks every 1 deg to +-3.
-        rows = [(name, value or None, rgb, needle width)]: left column the numbers (1 s means), right the dial"""
+        rows = [(name, value or None, rgb, needle width)]: left column the numbers (what = 1 s means / now), right the dial"""
         gw, gh = 318, 124
         dr.rounded_rectangle([x0, y0, x0 + gw, y0 + gh], radius=10, fill=(252, 252, 251, 228))
         dr.text((x0 + 12, y0 + 8), "roll", font=f_gb, fill=ink + (255,))
-        dr.text((x0 + 12 + dr.textlength("roll ", font=f_gb), y0 + 10), "(1 s, needle x10)", font=f_g, fill=ink2 + (255,))
+        dr.text((x0 + 12 + dr.textlength("roll ", font=f_gb), y0 + 10), f"({what}, needle x10)", font=f_g, fill=ink2 + (255,))
         for k, (name, v, c, wd) in enumerate(rows):
             yy = y0 + 43 + 32 * k
             dr.rectangle([x0 + 12, yy + 9 - (wd > 4) * 2, x0 + 32, yy + 12 + (wd > 4) * 1], fill=c + (255,))
@@ -408,25 +436,71 @@ def main():
             dr.line([a0, a1], fill=P["rgb"] + (255,), width=4)             # the pelvis z-axis
         dr.line([a0, a2], fill=(255, 255, 255, 235), width=2)             # the plumb line
         dr.ellipse([a0[0] - 4, a0[1] - 4, a0[0] + 4, a0[1] + 4], fill=(255, 255, 255, 255))
-        # the label band
+        # the label band: the label on one line when it fits at >= 22 px, else its head on the band's first line and its "(...)"
+        # on a second, smaller one
         dr.rectangle([0, 0, PW, 50], fill=(8, 12, 18, 170))
         dr.rectangle([0, 0, PW, 6], fill=P["rgb"] + (255,))
         dr.rectangle([14, 17, 34, 37], fill=P["rgb"] + (255,))
-        dr.text((44, 10), P["label"], font=f_lab, fill=(255, 255, 255, 255))
+        lab, sub = P["label"], ""
+        fl = next((f for f in fonts_lab if 44 + dr.textlength(lab, font=f) <= PW - 12), None)
+        if fl is None and " (" in lab:
+            lab, sub = lab.split(" (", 1)
+            sub = sub.rstrip(")")
+            fl = f_lab2
+        fl = fl or fonts_lab[-1]
+        if sub:
+            dr.text((44, 4), lab, font=fl, fill=(255, 255, 255, 255))
+            dr.text((44, 31), sub, font=f_sub, fill=(214, 218, 224, 255))
+        else:
+            dr.text((44, 10), lab, font=fl, fill=(255, 255, 255, 255))
+        narrow = PW < 800
         if P["kind"] == "bag":
             tag = f"{R['bag'][4:21]}  ·  {R['walk']}"
-            note = ["kinematic playback of the bag: joints (table-C corrected),", f"IMU attitude, height from FK, {pos_note}"]
+            note = ["joints table-C · IMU attitude · FK height", pos_note] if narrow else \
+                ["kinematic playback of the bag: joints (table-C corrected),", f"IMU attitude, height from FK, {pos_note}"]
+        elif P["kind"] == "ol":
+            mt = P["meta"]
+            tag = f"open loop · {mt['mode']} · d {mt['d']:+.3f}"
+            note = [] if narrow else [f"the robot's {'measured joints' if mt['mode'] == 'joints' else 'joint commands'}, "
+                                      "free base, gravity + floor contact"]
         else:
             tag = f"{P['rep']['tag']}  (enc {P['rep']['enc'][:12]})"
-            note = ["closed-loop MuJoCo replay of the same commands"]
+            note = [] if narrow else ["closed-loop MuJoCo replay of the same commands"]
         tw = dr.textlength(tag, font=f_small)
-        if 44 + dr.textlength(P["label"], font=f_lab) + 24 + tw < PW - 12:
+        if not sub and 44 + dr.textlength(lab, font=fl) + 24 + tw < PW - 12:
             dr.text((PW - 12 - tw, 18), tag, font=f_small, fill=(200, 205, 212, 255))
         y = 58
-        for line in note + ["white = vertical, " + ("black" if P["kind"] == "bag" else "colour") + " = pelvis axis"]:
+        for line in note + ([] if narrow else ["white = vertical, " + ("black" if P["kind"] == "bag" else "colour") + " = pelvis axis"]):
             dr.text((PW - 12 - dr.textlength(line, font=f_g), y), line, font=f_g, fill=(220, 224, 230, 255))
             y += 20
         rr_, rp_ = rob_at(t)
+        if P["kind"] == "ol":
+            # re-sync: a bar filling over the window, flashing at each snap back to the robot's state
+            S, T = P["S"], P["state"][0]
+            sy = P["syncs"]; k = int(np.searchsorted(sy, t, side="right")) - 1
+            since = t - sy[k] if k >= 0 else 0.0
+            win = P["meta"]["window"]
+            flash = 0 <= since < 0.25
+            bx, by, bw = 14, 62, 170
+            if flash:     # the snap back to the robot's state: the box turns yellow, the panel gets a yellow frame
+                dr.rectangle([0, 0, PW - 1, PH - 1], outline=(255, 214, 90, 255), width=6)
+                dr.rounded_rectangle([bx - 6, by - 6, bx + bw + 6, by + 40], radius=8, fill=(255, 214, 90, 245))
+                dr.text((bx, by - 3), "RE-SYNC", font=f_gb, fill=ink + (255,))
+            else:
+                dr.rounded_rectangle([bx - 6, by - 6, bx + bw + 6, by + 40], radius=8, fill=(8, 12, 18, 150))
+                dr.text((bx, by - 3), f"re-sync every {win:g} s", font=f_g, fill=(230, 232, 236, 255))
+            dr.rectangle([bx, by + 22, bx + bw, by + 30], outline=(200, 205, 212, 255), width=1)
+            dr.rectangle([bx, by + 22, bx + int(bw * min(since / win, 1.0)), by + 30], fill=P["rgb"] + (255,))
+            o_r = float(np.interp(t, T, P["ol_roll"])); o_p = float(np.interp(t, T, P["ol_pitch"]))
+            nr = float(np.interp(t, robot["t"], robot["roll"])) if robot is not None else None
+            npi = float(np.interp(t, robot["t"], robot["pitch"])) if robot is not None else None
+            rows = [("sim OL", o_r, P["rgb"], 6), ("robot", nr, ink, 3)]
+            ps = f"pitch now  sim OL {o_p:+.2f}°" + ("" if npi is None else f"  robot {npi:+.2f}°")
+            gauge(dr, 14, PH - 138, rows, what="now")
+            tw = dr.textlength(ps, font=f_g)
+            dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
+            dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
+            return np.asarray(Image.alpha_composite(img, ov).convert("RGB"))
         if P["kind"] == "bag":
             rows = [("robot", rr_, ink, 6)]
             ps = "pitch  robot " + ("—" if rp_ is None else f"{rp_:+.2f}°") + "  (1 s mean)"
@@ -472,6 +546,9 @@ def main():
                     if p["kind"] == "sim":
                         yv = min(max(ym(val_at(p["rep"], key, t)), y0), y1)
                         dr.ellipse([xc - 6, yv - 6, xc + 6, yv + 6], fill=p["rgb"], outline=surf, width=2)
+                    elif p["kind"] == "ol":
+                        yv = min(max(ym(float(np.interp(t, p["state"][0], p["ol_" + key]))), y0), y1)
+                        dr.rectangle([xc - 5, yv - 5, xc + 5, yv + 5], fill=p["rgb"], outline=surf, width=2)
                 if rvv is not None:
                     yv = min(max(ym(rvv), y0), y1)
                     dr.ellipse([xc - 6, yv - 6, xc + 6, yv + 6], fill=ink, outline=surf, width=2)

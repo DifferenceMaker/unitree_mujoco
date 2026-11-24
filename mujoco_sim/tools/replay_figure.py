@@ -74,10 +74,12 @@ ROBOT_BAG_LABEL = "robot (measured: bag IMU, thin = 470 Hz, bold = 1 s mean)"
 
 
 def draw_lean(ax_roll, ax_pitch, reps, labels, t0, t1, fs=11, raw=True, phase_labels=True, legend_extra=None, robot=None, blocks=None,
-              robot_label=ROBOT_BAG_LABEL):
+              robot_label=ROBOT_BAG_LABEL, overlays=None, marks=None):
     """the two strips: phases shaded, the robot (black: its 1 Hz LEAN samples as dots on a thin line, or with robot = a bag series
     (tools/replay_robot.py load_robot: t, roll, pitch, roll1, pitch1) its full-rate trace thin + its 1 s trailing mean bold), each sim's
-    1 s mean (+ faint raw 10 Hz). blocks = the command blocks (default: the first replay's)"""
+    1 s mean (+ faint raw 10 Hz). blocks = the command blocks (default: the first replay's).
+    overlays = more series drawn as they are (no mean): [{t, roll, pitch, color, label, lw}] (the open-loop sim: NaN-broken at its
+    re-syncs); marks = {times, color}: a faint vertical line per time when <= 40 fall in the window, else a short tick at the strip's foot"""
     blocks = blocks if blocks is not None else reps[0]["blocks"]
     for ax, key, name in ((ax_roll, "roll", "roll [deg]\n+ = right side down"), (ax_pitch, "pitch", "pitch [deg]\n+ = forward")):
         ax.set_facecolor(SURFACE)
@@ -94,6 +96,17 @@ def draw_lean(ax_roll, ax_pitch, reps, labels, t0, t1, fs=11, raw=True, phase_la
                 ax.plot(r["sim_t"][m], r["sim_" + key][m], color=c, lw=0.7, alpha=0.28, zorder=2)
             ax.plot(r["sim_t"][m], r["sim_" + key + "1"][m], color=c, lw=2.0, zorder=3,
                     label=labels[i] + ((legend_extra[i]) if legend_extra else ""))
+        for o in overlays or []:
+            m = (o["t"] >= t0 - 1) & (o["t"] <= t1 + 1)
+            ax.plot(o["t"][m], o[key][m], color=o["color"], lw=o.get("lw", 1.2), zorder=3.5, label=o["label"])
+        if marks is not None:
+            mt = np.asarray(marks["times"]); mt = mt[(mt >= t0) & (mt <= t1)]
+            if len(mt) <= 40:
+                for x in mt:
+                    ax.axvline(x, color=marks["color"], lw=0.8, alpha=0.35, zorder=1.5)
+            else:
+                ax.plot(np.repeat(mt, 3), np.tile([0.0, 0.045, np.nan], len(mt)), color=marks["color"], lw=0.9, alpha=0.7,
+                        transform=ax.get_xaxis_transform(), zorder=6, clip_on=False)
         ax.set_xlim(t0, t1)
         lo, hi = ylims(reps, t0, t1, key, robot)
         ax.set_ylim(lo, hi)
@@ -120,15 +133,23 @@ def draw_lean(ax_roll, ax_pitch, reps, labels, t0, t1, fs=11, raw=True, phase_la
             ax.spines[s].set_color(MUTED); ax.spines[s].set_linewidth(0.8)
     if phase_labels:   # above the roll strip's frame (x in data, y in axes units), never over a trace
         tr = ax_roll.get_xaxis_transform()
+        rend = ax_roll.figure.canvas.get_renderer()
+        last = None                             # the right edge (px) of the last label drawn
         for p, b0, b1, pk in blocks:
             if p == "stand" or b1 < t0 or b0 > t1 or b1 - b0 < MIN_BLOCK_S:
                 continue
-            if p.startswith("turn"):
-                txt = f"{PH_LABEL[p]} {abs(pk[2]):.2f} rad/s"
-            else:
-                txt = f"{PH_LABEL[p]} {abs(pk[0] if p in ('fwd', 'back') else pk[1]):.2f} m/s" + (f", wz {pk[2]:+.2f}" if pk[2] else "")
-            ax_roll.text(0.5 * (max(b0, t0) + min(b1, t1)), 1.035, txt, ha="center", va="bottom",
-                         fontsize=fs - 2, color=INK2, zorder=6, transform=tr)
+            v = abs(pk[2]) if p.startswith("turn") else abs(pk[0] if p in ("fwd", "back") else pk[1])
+            unit = "rad/s" if p.startswith("turn") else "m/s"
+            wz = f", wz {pk[2]:+.2f}" if pk[2] and not p.startswith("turn") else ""
+            # the full label, then shorter ones when it would overlap its left neighbour, else none (the shading still shows it)
+            for txt in (f"{PH_LABEL[p]} {v:.2f} {unit}{wz}", f"{PH_LABEL[p]} {v:.2f}" + ("+wz" if wz else ""), PH_LABEL[p]):
+                h = ax_roll.text(0.5 * (max(b0, t0) + min(b1, t1)), 1.035, txt, ha="center", va="bottom",
+                                 fontsize=fs - 2, color=INK2, zorder=6, transform=tr)
+                bb = h.get_window_extent(rend)
+                if last is None or bb.x0 > last + 6:
+                    last = bb.x1
+                    break
+                h.remove()
     ax_pitch.set_xlabel("time since the policy switch [s]", fontsize=fs, color=INK2)
     return ax_roll.get_legend_handles_labels()
 
@@ -143,6 +164,7 @@ def main():
     ap.add_argument("--title", default="")
     ap.add_argument("--bag", default="", help="the run's robot bag dir: draw the robot from it at full rate (tools/replay_robot.py) "
                                               "instead of the 1 Hz LEAN samples")
+    ap.add_argument("--ol", default="", help="an open-loop run (tools/replay_openloop.py output dir): its raw trace + re-sync ticks")
     a = ap.parse_args()
     import matplotlib
     matplotlib.use("Agg")
@@ -166,8 +188,20 @@ def main():
         import replay_robot as rr
         R = rr.load_robot(a.bag, plan=reps[0]["plan"])
         robot = {k[4:]: v for k, v in R.items() if k.startswith("rob_")}
+    overlays, marks = None, None
+    if a.ol:
+        import json as _json
+        z = np.load(os.path.join(a.ol, "state.npz")); meta = _json.loads(str(z["meta"]))
+        S, T = z["S"], z["t"]
+        base = reps[0]["rob_bal"]
+        brk = np.nonzero(np.diff(S[:, 4]) != 0)[0] + 1
+        ins = lambda v: np.insert(v.astype(float), brk, np.nan)
+        overlays = [{"t": ins(T), "roll": ins(S[:, 0] - base[0]), "pitch": ins(S[:, 1] - base[1]), "color": SERIES[len(reps) % len(SERIES)],
+                     "lw": 1.1, "label": f"sim, open loop ({meta['mode']}, re-synced every {meta['window']:g} s: ticks)"}]
+        marks = {"times": z["syncs"], "color": SERIES[len(reps) % len(SERIES)]}
     fig, (axr, axp) = plt.subplots(2, 1, figsize=(16, 8.2), sharex=True, dpi=150, facecolor=SURFACE)
-    h, l = draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=not a.no_raw, legend_extra=extra, robot=robot)
+    h, l = draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=not a.no_raw, legend_extra=extra, robot=robot, overlays=overlays,
+                     marks=marks)
     run = os.path.basename(next(iter(runs)))
     title = a.title or f"{reps[0]['walk']}: robot run {run[:22]} vs its MuJoCo replays (closed loop, same commands)"
     fig.suptitle(title, x=0.06, ha="left", y=0.985, fontsize=14, color=INK, fontweight="bold")
