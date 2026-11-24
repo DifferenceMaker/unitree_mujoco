@@ -38,6 +38,7 @@ SDK="$REPOS/unitree_sdk2_python"
 RLLAB="$REPOS/unitree_rl_lab"
 ISAAC="$REPOS/aspired-isaac-lab"
 SIM="$MUJOCO/mujoco_sim"
+source "$SIM/tools/sim_sweep.sh"   # sweep_sims / sweep_metrics: a sweep kills only its own kind of sim, never a numbered exam rig (2026-11-24)
 MJ_BIN="$MUJOCO/simulate/build/unitree_mujoco"
 TV_PY="${TV_PY:-$HOME/miniconda3/envs/tv/bin/python}"
 SCENE_NAME="scene_comx06_grasp_right.xml"
@@ -73,7 +74,7 @@ sweep_leftovers() {
     echo ">>> [sweep] removing archb containers: $(docker ps --format '{{.Names}}' --filter 'name=archb_sim_' | tr '\n' ' ')"
     docker rm -f $strays >/dev/null 2>&1
   fi
-  pkill -f "$MJ_BIN" 2>/dev/null && echo ">>> [sweep] killed a leftover unitree_mujoco sim"
+  sweep_sims   # the un-numbered (manual) sims only, never a numbered exam rig
   rm -f "$GRASP_FILE" "$GRASP_FILE.tmp" "$SIM/logs/.grasp_place_object"
 }
 if [[ "$PROFILE" == "stop" ]]; then

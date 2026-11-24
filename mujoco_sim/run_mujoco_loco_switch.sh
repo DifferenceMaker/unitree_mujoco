@@ -50,6 +50,7 @@ ASPIRED="${ASPIRED:-$REPOS/Aspired_Robot_Project}"   # a worktree on another MM 
 MUJOCO="$REPOS/unitree_mujoco"
 SDK="$REPOS/unitree_sdk2_python"
 SIM="$MUJOCO/mujoco_sim"
+source "$SIM/tools/sim_sweep.sh"   # sweep_sims / sweep_metrics: a sweep kills only its own kind of sim, never a numbered exam rig (2026-11-24)
 MJ_BIN="$MUJOCO/simulate/build/unitree_mujoco"
 
 # default balance = the deployment pointer (Aspired_Robot_Project/MovementModule/policy/CURRENT_BALANCE)
@@ -90,8 +91,8 @@ fi
 if [[ "$PROFILE" == "stop" ]]; then
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   if [[ -n "$INST" ]]; then [[ -f "$MJ_PIDFILE" ]] && { p=$(cat "$MJ_PIDFILE"); pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; rm -f "$MJ_PIDFILE"; }
-  else pkill -x unitree_mujoco 2>/dev/null || true; fi
-  pkill -f "balance_metrics.py" 2>/dev/null || true
+  else sweep_sims; fi   # un-numbered: the manual sims only, never a numbered rig
+  sweep_metrics "${INST:-}"
   echo "stopped."; exit 0
 fi
 
@@ -169,8 +170,8 @@ echo ">>> [scene] robot_scene -> $SCENE (LOCOSW_SCENE overrides)"
 # ── sweep leftovers from an aborted run ──────────────────────────────────────
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 if [[ -n "$INST" ]]; then [[ -f "$MJ_PIDFILE" ]] && { p=$(cat "$MJ_PIDFILE"); pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null && echo ">>> [sweep] killed this instance's leftover sim"; rm -f "$MJ_PIDFILE"; }
-else pkill -x unitree_mujoco 2>/dev/null && echo ">>> [sweep] killed a leftover unitree_mujoco sim"; fi
-pkill -f "balance_metrics.py" 2>/dev/null && echo ">>> [sweep] killed a leftover balance_metrics"
+else sweep_sims; fi   # un-numbered: the manual sims only, never a numbered rig
+sweep_metrics "${INST:-}"
 
 LOG_DIR="$SIM/logs"; mkdir -p "$LOG_DIR"
 STAMP="$(date +%Y-%m-%d_%H-%M-%S)"

@@ -31,6 +31,7 @@ MUJOCO="$REPOS/unitree_mujoco"
 SDK="$REPOS/unitree_sdk2_python"
 RLLAB="$REPOS/unitree_rl_lab"
 SIM="$MUJOCO/mujoco_sim"
+source "$SIM/tools/sim_sweep.sh"   # sweep_sims / sweep_metrics: a sweep kills only its own kind of sim, never a numbered exam rig (2026-11-24)
 MJ_BIN="$MUJOCO/simulate/build/unitree_mujoco"
 
 PROFILE="walk"; POLICY="lm5_heading"; DEBUG=1; RECORD=0
@@ -67,7 +68,7 @@ if [[ "$PROFILE" == "keys" ]]; then
 fi
 if [[ "$PROFILE" == "stop" ]]; then
   docker ps --format '{{.Names}}' | grep '^archb_walk_' | xargs -r docker rm -f
-  pkill -x unitree_mujoco 2>/dev/null || true
+  sweep_sims   # the un-numbered (manual) sims only, never a numbered exam rig
   echo "stopped."; exit 0
 fi
 

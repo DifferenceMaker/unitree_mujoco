@@ -8,6 +8,7 @@
 # Output: results/HOMING_BENCH.md rows tagged bench_<policy>_seed<N>; logs/homing_plots/*; per-policy summary printed at the end.
 set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$SIM/tools/sim_sweep.sh"   # sweep_sims / sweep_metrics: a sweep kills only its own kind of sim, never a numbered exam rig (2026-11-24)
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"
 AIL="${AIL:-$REPOS/aspired-isaac-lab}"; MMP="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}/MovementModule/policy"
 SEED=1; N=10; BALANCE="${HOMING_BALANCE:-p14h_stancewide}"; MODE=lockstep
@@ -30,7 +31,7 @@ vendor() {  # vendor <slug> -> prints the vendored policy name
 SUMMARY=()
 for slug in "${POLICIES[@]}"; do
   name="$(vendor "$slug")" || { SUMMARY+=("$slug: NOT VENDORED"); continue; }
-  bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; pkill -x unitree_mujoco 2>/dev/null; sleep 3
+  bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; sweep_sims >/dev/null; sleep 3
   tag="bench_${name}_seed${SEED}"
   echo; echo "##### $(date +%T) $name ($MODE, balance $BALANCE, seed $SEED, n $N)"
   if [[ "$MODE" == lockstep ]]; then (cd "$SIM" && HOMING_WALK="$name" HOMING_BALANCE="$BALANCE" LOCOSW_LOCKSTEP=1 HOMING_SEED="$SEED" bash run_mujoco_homing.sh > "$SIM/logs/bench_rig_${tag}.log" 2>&1 &)

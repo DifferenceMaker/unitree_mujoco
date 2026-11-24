@@ -73,6 +73,7 @@ MUJOCO="$REPOS/unitree_mujoco"
 SDK="$REPOS/unitree_sdk2_python"
 RLLAB="$REPOS/unitree_rl_lab"
 SIM="$MUJOCO/mujoco_sim"
+source "$SIM/tools/sim_sweep.sh"   # sweep_sims / sweep_metrics: a sweep kills only its own kind of sim, never a numbered exam rig (2026-11-24)
 MJ_BIN="$MUJOCO/simulate/build/unitree_mujoco"
 CTRL_BIN="$RLLAB/deploy/robots/h1_2/build/h1_2_ctrl"
 XML="$MUJOCO/unitree_robots/h1_2/h1_2_sym.xml"   # SYM body — matches scene_sym_soft07_desk + the desk-line policies
@@ -318,8 +319,8 @@ sweep_leftovers() {
     echo ">>> [sweep] removing archb containers: $(docker ps --format '{{.Names}}' --filter 'name=archb_sim_' | tr '\n' ' ')"
     docker rm -f $strays >/dev/null 2>&1
   fi
-  pkill -f "$MJ_BIN" 2>/dev/null && echo ">>> [sweep] killed a leftover unitree_mujoco sim"
-  pkill -f "balance_metrics.py" 2>/dev/null && echo ">>> [sweep] killed a leftover balance_metrics"
+  sweep_sims   # the un-numbered (manual) sims only, never a numbered exam rig
+  sweep_metrics
   rm -f "$BAND_FLAG" "$SIM/logs/.arm_targets" "$SIM/logs/.teleop_keys" "$METRICS_FIFO"
 }
 
@@ -360,7 +361,7 @@ cleanup() {
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   [[ -n "$CTRL_PID" ]] && kill "$CTRL_PID" 2>/dev/null || true
   [[ -n "$MJ_PID"  ]] && kill "$MJ_PID"  2>/dev/null || true
-  pkill -f "balance_metrics.py" 2>/dev/null || true
+  sweep_metrics
   rm -f "$METRICS_FIFO" "$BAND_FLAG"
   [[ "$METRICS" = "1" ]] && echo ">>> metrics log + RUN SUMMARY: $METRICS_LOG"
   echo ">>> done."
