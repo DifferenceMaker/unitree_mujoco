@@ -314,6 +314,36 @@ class OpenLoop:
             r["k"] = ks[r["k"]]
         return rows
 
+    def run_starts(self, starts, length):
+        """joints mode: windows at ARBITRARY start times (not run()'s grid), each re-synced to the robot's full state at its start and
+        run for `length` s (tools/openloop_walk.py: walking windows). -> S[n_win, n_rec, 4] = (sim roll, sim pitch, robot roll,
+        robot pitch) in deg (IMU-equivalent) every 10 ms from the start (record 0 = the sync instant), fall flags [n_win]"""
+        assert self.mode == "joints", "run_starts: joints mode only"
+        mj, m, d = self.mj, self.m, self.data
+        dt = self.dt
+        n = int(round(length / dt))
+        rec_every = int(round(1.0 / (REC_HZ * dt)))
+        out, falls = [], []
+        for s in starts:
+            assert float(self.tk[0]) + 0.1 <= s and s + length <= float(self.t1) + 1e-9, (s, length)
+            tg = s + dt * np.arange(n + 1)
+            Qr = np.stack([np.interp(tg, self.ts, self.q_src[:, i]) for i in range(27)], axis=1)
+            DQr = np.stack([np.interp(tg, self.ts, self.dq_src[:, i]) for i in range(27)], axis=1)
+            self._set_pose(tg[0], self.pen)
+            rec, fell = [], False
+            for i in range(n + 1):
+                q = d.qpos[7:34]
+                d.qfrc_applied[self.dofs] = self.kp * (Qr[i] - q) + self.kd * DQr[i]     # + (-kd dq) in the implicit joint damping
+                if i % rec_every == 0:
+                    ro, pi = self._lean_sim()
+                    rec.append((ro, pi, float(np.interp(tg[i], self.ts, self.roll_src)), float(np.interp(tg[i], self.ts, self.pitch_src))))
+                    fell = fell or float(d.qpos[2]) < 0.6 or self._tilt() > 30.0
+                if i < n:
+                    mj.mj_step(m, d)
+            out.append(rec)
+            falls.append(fell)
+        return np.array(out), np.array(falls)
+
     def _lean_sim(self):
         """the sim's IMU-equivalent roll / pitch: the torso attitude = pelvis x Rz(q_torso), MovementModule's LEAN formula"""
         qp = self.data.qpos[3:7][None, :]
