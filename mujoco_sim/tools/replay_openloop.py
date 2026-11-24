@@ -87,7 +87,10 @@ def deploy_gains(walk):
 
 
 class OpenLoop:
-    def __init__(self, R, mode="joints", window=2.0, d=0.0, kp_leg=6000.0, kp_arm=1500.0, pen=None, t0=0.0, t1=None, quiet=False):
+    def __init__(self, R, mode="joints", window=2.0, d=0.0, kp_leg=6000.0, kp_arm=1500.0, pen=None, t0=0.0, t1=None, quiet=False,
+                 q_off=None):
+        """q_off[27] (rad, reported = true + offset, SDK order) replaces the ankle-pitch d when given (tools/openloop_mscan.py's
+        any-joint vectors); q_off None = the d vector [.., +d/2 @ 4, .., -d/2 @ 10, ..] exactly as before"""
         import mujoco
         self.mj, self.R, self.mode, self.window, self.d = mujoco, R, mode, window, d
         self.m = mujoco.MjModel.from_xml_path(SCENE)
@@ -95,7 +98,10 @@ class OpenLoop:
         self.dt = self.m.opt.timestep
         self.data = mujoco.MjData(self.m)
         assert self.m.nq == 34 and self.m.nv == 33, (self.m.nq, self.m.nv)
-        self.q_off = np.zeros(27); self.q_off[4], self.q_off[10] = d / 2.0, -d / 2.0
+        if q_off is None:
+            self.q_off = np.zeros(27); self.q_off[4], self.q_off[10] = d / 2.0, -d / 2.0
+        else:
+            self.q_off = np.asarray(q_off, float).reshape(27).copy()
         B, tsw = R["B"], R["align"]["t_switch"]
         ts = B["ji_t"] - tsw
         keep = np.concatenate([[True], np.diff(ts) > 0])
@@ -245,6 +251,68 @@ class OpenLoop:
         self.tau_peak = tau_peak
         self.trk = np.array(trk_err) if trk_err else None
         return self.windows()
+
+    def sync_time(self, k):
+        """window k's re-sync time on run()'s grid t0 + k window (k < 0: before t0, i.e. before the switch with the default t0 0)"""
+        if k >= 0:
+            return float(np.arange(self.t0, self.t1 - 1e-9, self.window)[k])
+        return self.t0 + k * self.window
+
+    def run_windows(self, ks):
+        """joints mode: run ONLY the windows k of run()'s re-sync grid (k may be negative: the balance stand before the switch). Each
+        window starts from the robot's full state (qpos, qvel, qacc_warmstart = 0), so the windows are independent and a window's
+        row is the one run() gives for the same k (bit-identical; checked against run() in tools/openloop_mscan.py verify).
+        -> windows() rows, 'k' = the grid index"""
+        assert self.mode == "joints", "run_windows: joints mode only"
+        mj, m, d = self.mj, self.m, self.data
+        dt = self.dt
+        n_steps = int(round((self.t1 - self.t0) / dt))
+        n_syncs = len(np.arange(self.t0, self.t1 - 1e-9, self.window))
+        rec_every = int(round(1.0 / (REC_HZ * dt)))
+
+        def first_n(ts):                     # the first physics step n with t0 + dt n >= ts - 1e-9 (run()'s re-sync test)
+            n = int(round((ts - self.t0) / dt))
+            while self.t0 + dt * n < ts - 1e-9:
+                n += 1
+            while self.t0 + dt * (n - 1) >= ts - 1e-9:
+                n -= 1
+            return n
+        ks = sorted(int(k) for k in ks)
+        T, Q, S, syncs = [], [], [], []
+        tau_peak = np.zeros(27); trk_err = []
+        for j, k in enumerate(ks):
+            ts0 = self.sync_time(k)
+            assert ts0 >= float(self.tk[0]) + 0.1 and k < n_syncs, (k, ts0)
+            n_a = first_n(ts0)
+            n_b = (first_n(self.sync_time(k + 1)) - 1) if k + 1 < n_syncs else n_steps
+            tg = self.t0 + dt * np.arange(n_a, n_b + 1)
+            Qr = np.stack([np.interp(tg, self.ts, self.q_src[:, i]) for i in range(27)], axis=1)
+            DQr = np.stack([np.interp(tg, self.ts, self.dq_src[:, i]) for i in range(27)], axis=1)
+            syncs.append(ts0)
+            self._set_pose(tg[0], self.pen)
+            fell = None
+            for i, n in enumerate(range(n_a, n_b + 1)):
+                t = tg[i]
+                q, dq = d.qpos[7:34], d.qvel[6:33]
+                tau = self.kp * (Qr[i] - q) + self.kd * DQr[i]
+                d.qfrc_applied[self.dofs] = tau
+                np.maximum(tau_peak, np.abs(tau - self.kd * dq), out=tau_peak)
+                if n % rec_every == 0:
+                    ro, pi = self._lean_sim()
+                    rr_ = float(np.interp(t, self.ts, self.roll_src)); rp_ = float(np.interp(t, self.ts, self.pitch_src))
+                    T.append(t); Q.append(d.qpos.copy())
+                    if fell is None and (float(d.qpos[2]) < 0.6 or self._tilt() > 30.0):
+                        fell = t - ts0
+                    S.append((ro, pi, rr_, rp_, j, t - ts0, 0.0 if fell is None else 1.0))
+                    trk_err.append(np.abs(Qr[i] - q))
+                mj.mj_step(m, d)
+        self.T, self.Q, self.S, self.syncs = np.array(T), np.array(Q), np.array(S), np.array(syncs)
+        self.tau_peak = tau_peak
+        self.trk = np.array(trk_err) if trk_err else None
+        rows = self.windows()
+        for r in rows:
+            r["k"] = ks[r["k"]]
+        return rows
 
     def _lean_sim(self):
         """the sim's IMU-equivalent roll / pitch: the torso attitude = pelvis x Rz(q_torso), MovementModule's LEAN formula"""

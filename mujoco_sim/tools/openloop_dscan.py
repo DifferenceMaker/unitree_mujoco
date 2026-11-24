@@ -58,14 +58,18 @@ def main():
     ap.add_argument("--d", default="-0.12:0.04:0.01", help="lo:hi:step (rad)")
     ap.add_argument("--extra", default="", help="more d values, comma separated (the +-1 mrad smoothness probes)")
     ap.add_argument("-j", type=int, default=7)
+    ap.add_argument("--out", default="dscan", help="output dir under logs/replay/openloop (default dscan; another name re-runs the scan "
+                    "elsewhere, e.g. to check that it reproduces)")
     a = ap.parse_args()
+    global OUTD
+    OUTD = os.path.join(HERE, "..", "logs", "replay", "openloop", a.out)
     lo, hi, st = (float(x) for x in a.d.split(":"))
     ds = sorted({round(x, 4) for x in np.arange(lo, hi + st / 2, st)} | {round(float(x), 4) for x in a.extra.split(",") if x})
     os.makedirs(OUTD, exist_ok=True)
     py = sys.executable
 
     def run(d):
-        tag = f"dscan/d{d:+.3f}"
+        tag = f"{a.out}/d{d:+.3f}"
         if os.path.exists(os.path.join(OUTD, f"d{d:+.3f}", "windows.csv")):
             return d
         with open(os.path.join(OUTD, f"log_{d:+.3f}.txt"), "w") as f:
