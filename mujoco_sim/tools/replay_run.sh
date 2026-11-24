@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# replay_run.sh -- replay a robot run's command timeline CLOSED-LOOP in a lock-step rig (real2sim phase 1, 2026-11-24).
+#   bash tools/replay_run.sh <replay_plan.json> [--enc zero|P1..P7|"<27 rad>"] [--walk NAME] [--instance 20] [--tag NAME] [--start "-8 0 180"]
+# <replay_plan.json> = tools/replay_plan.py's output (the robot's commands after the policy switch + its 1 Hz LEAN samples).
+# The rig runs the SAME walk policy (--walk overrides the vendored folder name, e.g. the robot's s5_t58 = the rig's s5_stillness_t58)
+# after the exam's engagement (balance settle -> switch), deterministic like Exam #3 rev 2+ (LOCKSTEP_DET, the plan queued at start-up,
+# arm gravity ff on), on a NUMBERED instance (default 20: never touches the exam's 1..13 or a manual sim).
+# --enc: encoder zero offsets in the sim for the whole run (reported = true + offset; tools/enc_patterns.py key or 27 numbers), sent to
+#   the sim's stdin before the test starts -- the plant knob the gap fit will search. Default zero = perfect encoders.
+# Output: logs/replay/<tag>/ = plan.txt, rig.log, record.json (the commander's record), rows.csv (10 Hz: t, seg, cmd, x, y, yaw, body
+#   velocity, tilt + the SIGNED roll / pitch, HOMING_ROWS_LEAN) -> tools/replay_gap.py compares it with the robot's LEAN samples.
+set -uo pipefail
+SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; ASPIRED_W="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}"
+PLAN="${1:-}"; [[ -f "$PLAN" ]] || { sed -n '2,13p' "$0"; exit 1; }; shift
+ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"
+while [[ $# -gt 0 ]]; do case "$1" in --enc) ENC="$2"; shift 2;; --walk) WALK="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
+  --start) START="$2"; shift 2;; *) echo "unknown arg: $1"; exit 1;; esac; done
+rd() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$PLAN" "$1"; }
+WALK="${WALK:-$(rd walk)}"; BAL="$(rd balance)"; SPEC="$(rd spec)"; DUR="$(rd duration)"
+for p in "$WALK" "$BAL"; do [[ -f "$ASPIRED_W/MovementModule/policy/$p/policy.onnx" ]] || { echo "FATAL: policy '$p' is not vendored in $ASPIRED_W/MovementModule/policy (use --walk NAME)"; exit 2; }; done
+case "$ENC" in
+  zero) ENCW="zero";;
+  P[0-9]*) ENCW="$(python3 -c "import importlib.util,sys; s=importlib.util.spec_from_file_location('e','$SIM/tools/enc_patterns.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.wire(sys.argv[1]))" "$ENC")" || exit 2;;
+  *) ENCW="$ENC"; [[ $(wc -w <<< "$ENCW") -eq 27 ]] || { echo "FATAL: --enc needs zero, a pattern key or 27 numbers"; exit 2; };;
+esac
+TAG="${TAG:-${WALK}_$(tr -c 'A-Za-z0-9\n' '_' <<< "${ENC:0:12}")}"; OUT="$SIM/logs/replay/$TAG"; mkdir -p "$OUT"
+export LOCOSW_INSTANCE="$K"
+SFX="_$K"; JL="$SIM/logs/staircase$SFX.jsonl"; L="$SIM/logs/stack_locosw_latest$SFX.log"; FIFO="$SIM/logs/.sim_stdin$SFX"
+echo "script $START $SPEC" > "$OUT/plan.txt"
+bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; sleep 1
+touch "$JL"; n0=$(wc -l < "$JL"); link0="$(readlink "$L" 2>/dev/null)"
+echo ">>> replay $TAG: $WALK (balance $BAL), ${DUR} s of commands, enc ${ENC:0:40}, instance $K"
+(cd "$SIM" && LOCKSTEP_DET=1 LOCKSTEP_DET_FF=1 HOMING_TEST_RESET=1 HOMING_ROWS_LEAN=1 HOMING_PLAN_FILE="/unitree_mujoco/mujoco_sim/logs/replay/$TAG/plan.txt" \
+   HOMING_WALK="$WALK" HOMING_BALANCE="$BAL" LOCOSW_LOCKSTEP=1 HOMING_SEED=1 METRICS=0 bash run_mujoco_homing.sh > "$OUT/rig.log" 2>&1 &)
+for i in $(seq 1 60); do [[ "$(readlink "$L" 2>/dev/null)" != "$link0" ]] && break; sleep 1; done
+# the offsets go in as soon as the sim reads its stdin (long before the plan's first frame at sim 40 s): the balance policy stands on
+# the miscalibrated robot too, as on the real one
+if [[ "$ENCW" != "zero" ]]; then
+  for i in $(seq 1 60); do [[ -p "$FIFO" ]] && pgrep -x unitree_mujoco >/dev/null && break; sleep 0.5; done
+  sleep 2; echo "enc $ENCW" > "$FIFO"; echo ">>> sent to the sim: enc ${ENCW:0:60}..."
+fi
+TO=$(python3 -c "print(int(120 + float('$DUR') * 1.2))")
+for i in $(seq 1 $((TO * 2))); do
+  [[ "$(wc -l < "$JL")" -gt "$n0" ]] && break
+  grep -q "sim died" "$OUT/rig.log" 2>/dev/null && { echo "!! the sim died (rig.log)"; break; }
+  sleep 0.5
+done
+rc=0
+if [[ "$(wc -l < "$JL")" -gt "$n0" ]]; then
+  tail -1 "$JL" > "$OUT/record.json"
+  TF="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('traj_file') or '')" "$OUT/record.json")"
+  [[ -n "$TF" && -f "$SIM/logs/homing_traj$SFX/$TF" ]] && cp "$SIM/logs/homing_traj$SFX/$TF" "$OUT/rows.csv"
+  ML="$(ls -t "$SIM"/logs/mujoco_locosw_*"$SFX".log 2>/dev/null | head -1)"; [[ -n "$ML" ]] && grep -a '^\[ENC\]' "$ML" > "$OUT/enc_sim.log"
+  python3 - "$OUT/record.json" "$OUT/enc_sim.log" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1])); enc = [l for l in open(sys.argv[2])] if len(sys.argv) > 2 else []
+print(f">>> record: {r.get('result')}  t {r.get('t_total')} s  falls {[(f.get('seg'), f.get('why')) for f in r.get('falls') or []]}  segments {len(r.get('segments') or [])}"
+      f" | sim [ENC] lines {len(enc)}" + (f" (last: {enc[-1].strip()[:90]})" if enc else ""))
+PY
+else echo "!! no record within $TO s"; rc=3; fi
+bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1
+cp "$PLAN" "$OUT/replay_plan.json"; echo "$ENCW" > "$OUT/enc.txt"; echo "$ENC" > "$OUT/enc_label.txt"
+echo ">>> $OUT"; exit $rc
