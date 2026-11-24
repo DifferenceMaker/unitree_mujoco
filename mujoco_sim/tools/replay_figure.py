@@ -40,16 +40,24 @@ def parse_pairs(pairs):
 MIN_BLOCK_S = 1.0   # a command block shorter than this (a 0.1 s first click of a ramp) is neither shaded nor labelled
 
 
-def ylims(reps, t0, t1, key):
+def ylims(reps, t0, t1, key, robot=None):
     """a common y range for one axis over the window: every sim's 1 s mean (the raw 10 Hz may clip) + the robot's samples between their
     1.5th and 98.5th percentile (a lone spike would squash the rest; draw_lean marks off-scale samples at the edge), padded,
-    always holding 0 and >= 3 deg tall"""
+    always holding 0 and >= 3 deg tall. robot = the bag's full-rate series: its 1 s mean + its raw trace between the 3rd and 97th
+    percentile (the gait's own swing at 470 Hz would otherwise set the scale)"""
     v = []
-    r = reps[0]
-    m = (r["rob_t"] >= t0) & (r["rob_t"] <= t1)
-    rv = r["rob_" + key][m]
-    if len(rv):
-        v.append(np.clip(rv, np.percentile(rv, 1.5), np.percentile(rv, 98.5)))
+    if robot is not None:
+        m = (robot["t"] >= t0) & (robot["t"] <= t1)
+        if m.any():
+            v.append(robot[key + "1"][m])
+            rv = robot[key][m]
+            v.append(np.array([np.percentile(rv, 3), np.percentile(rv, 97)]))
+    else:
+        r = reps[0]
+        m = (r["rob_t"] >= t0) & (r["rob_t"] <= t1)
+        rv = r["rob_" + key][m]
+        if len(rv):
+            v.append(np.clip(rv, np.percentile(rv, 1.5), np.percentile(rv, 98.5)))
     for r in reps:
         m = (r["sim_t"] >= t0) & (r["sim_t"] <= t1)
         v.append(r["sim_" + key + "1"][m])
@@ -62,9 +70,15 @@ def ylims(reps, t0, t1, key):
     return lo, hi
 
 
-def draw_lean(ax_roll, ax_pitch, reps, labels, t0, t1, fs=11, raw=True, phase_labels=True, legend_extra=None):
-    """the two strips: phases shaded, the robot's samples (black dots on a thin line), each sim's 1 s mean (+ faint raw 10 Hz)"""
-    blocks = reps[0]["blocks"]
+ROBOT_BAG_LABEL = "robot (measured: bag IMU, thin = 470 Hz, bold = 1 s mean)"
+
+
+def draw_lean(ax_roll, ax_pitch, reps, labels, t0, t1, fs=11, raw=True, phase_labels=True, legend_extra=None, robot=None, blocks=None,
+              robot_label=ROBOT_BAG_LABEL):
+    """the two strips: phases shaded, the robot (black: its 1 Hz LEAN samples as dots on a thin line, or with robot = a bag series
+    (tools/replay_robot.py load_robot: t, roll, pitch, roll1, pitch1) its full-rate trace thin + its 1 s trailing mean bold), each sim's
+    1 s mean (+ faint raw 10 Hz). blocks = the command blocks (default: the first replay's)"""
+    blocks = blocks if blocks is not None else reps[0]["blocks"]
     for ax, key, name in ((ax_roll, "roll", "roll [deg]\n+ = right side down"), (ax_pitch, "pitch", "pitch [deg]\n+ = forward")):
         ax.set_facecolor(SURFACE)
         for p, b0, b1, pk in blocks:
@@ -80,18 +94,24 @@ def draw_lean(ax_roll, ax_pitch, reps, labels, t0, t1, fs=11, raw=True, phase_la
                 ax.plot(r["sim_t"][m], r["sim_" + key][m], color=c, lw=0.7, alpha=0.28, zorder=2)
             ax.plot(r["sim_t"][m], r["sim_" + key + "1"][m], color=c, lw=2.0, zorder=3,
                     label=labels[i] + ((legend_extra[i]) if legend_extra else ""))
-        r = reps[0]
-        m = (r["rob_t"] >= t0 - 1) & (r["rob_t"] <= t1 + 1)
-        ax.plot(r["rob_t"][m], r["rob_" + key][m], color=ROBOT, lw=1.0, alpha=0.55, zorder=4)
-        ax.plot(r["rob_t"][m], r["rob_" + key][m], ls="none", marker="o", ms=3.6, mfc=ROBOT, mec=SURFACE, mew=0.6, zorder=5,
-                label="robot (measured, 1 Hz IMU samples)")
         ax.set_xlim(t0, t1)
-        lo, hi = ylims(reps, t0, t1, key)
+        lo, hi = ylims(reps, t0, t1, key, robot)
         ax.set_ylim(lo, hi)
-        rt, rv = r["rob_t"][m], r["rob_" + key][m]
-        for sel, y, mk in ((rv > hi, hi, "^"), (rv < lo, lo, "v")):      # off-scale robot samples: a triangle on the edge
-            if sel.any():
-                ax.plot(rt[sel], np.full(sel.sum(), y), ls="none", marker=mk, ms=6, mfc=ROBOT, mec=SURFACE, mew=0.6, zorder=6, clip_on=False)
+        if robot is not None:
+            m = (robot["t"] >= t0 - 1) & (robot["t"] <= t1 + 1)
+            ax.plot(robot["t"][m], robot[key][m], color=ROBOT, lw=0.45, alpha=0.30, zorder=4)
+            ax.plot(robot["t"][m], robot[key + "1"][m], color=ROBOT, lw=2.0, zorder=5, label=robot_label)
+        else:
+            r = reps[0]
+            m = (r["rob_t"] >= t0 - 1) & (r["rob_t"] <= t1 + 1)
+            ax.plot(r["rob_t"][m], r["rob_" + key][m], color=ROBOT, lw=1.0, alpha=0.55, zorder=4)
+            ax.plot(r["rob_t"][m], r["rob_" + key][m], ls="none", marker="o", ms=3.6, mfc=ROBOT, mec=SURFACE, mew=0.6, zorder=5,
+                    label="robot (measured, 1 Hz IMU samples)")
+            rt, rv = r["rob_t"][m], r["rob_" + key][m]
+            for sel, y, mk in ((rv > hi, hi, "^"), (rv < lo, lo, "v")):      # off-scale robot samples: a triangle on the edge
+                if sel.any():
+                    ax.plot(rt[sel], np.full(sel.sum(), y), ls="none", marker=mk, ms=6, mfc=ROBOT, mec=SURFACE, mew=0.6, zorder=6,
+                            clip_on=False)
         ax.set_ylabel(name, fontsize=fs, color=INK2)
         ax.tick_params(labelsize=fs - 1, colors=INK2, length=3)
         for s in ("top", "right"):
@@ -121,6 +141,8 @@ def main():
     ap.add_argument("--t1", type=float, default=None)
     ap.add_argument("--no-raw", action="store_true", help="only the 1 s means of the sims")
     ap.add_argument("--title", default="")
+    ap.add_argument("--bag", default="", help="the run's robot bag dir: draw the robot from it at full rate (tools/replay_robot.py) "
+                                              "instead of the 1 Hz LEAN samples")
     a = ap.parse_args()
     import matplotlib
     matplotlib.use("Agg")
@@ -139,8 +161,13 @@ def main():
     for g in G:
         al, mv = g["all"]["roll"], g["moving"]["roll"]
         extra.append(f"  (roll rmse vs robot: whole run {al['rmse']:.2f}, walking {mv['rmse']:.2f} deg)" if al and mv else "")
+    robot = None
+    if a.bag:
+        import replay_robot as rr
+        R = rr.load_robot(a.bag, plan=reps[0]["plan"])
+        robot = {k[4:]: v for k, v in R.items() if k.startswith("rob_")}
     fig, (axr, axp) = plt.subplots(2, 1, figsize=(16, 8.2), sharex=True, dpi=150, facecolor=SURFACE)
-    h, l = draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=not a.no_raw, legend_extra=extra)
+    h, l = draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=not a.no_raw, legend_extra=extra, robot=robot)
     run = os.path.basename(next(iter(runs)))
     title = a.title or f"{reps[0]['walk']}: robot run {run[:22]} vs its MuJoCo replays (closed loop, same commands)"
     fig.suptitle(title, x=0.06, ha="left", y=0.985, fontsize=14, color=INK, fontweight="bold")

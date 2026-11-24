@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
-"""replay_video.py label=<replay dir> label=<replay dir> [label=<dir>] --out video.mp4 -- side-by-side MuJoCo replays of ONE robot run
-under different sim settings, with the real robot's measured lean in the chart (real2sim, 2026-11-24).
+"""replay_video.py label=<replay dir> [label=bag:<bag dir>] ... --out video.mp4 -- side-by-side playback of ONE robot run: the REAL robot
+from its rosbag and the MuJoCo replays of the same command timeline, with the lean of both in the charts (real2sim, 2026-11-24).
 
 Input: replay dirs of tools/replay_run.sh ... --record (state.bin / state.json = the sim's ground-truth base pose + 27 joints at 50 Hz
-of sim time; rows.csv; rig.log; replay_plan.json), all of the SAME robot run (the first dir's plan is the reference).
+of sim time; rows.csv; rig.log; replay_plan.json), all of the SAME robot run (the first dir's plan is the reference), and optionally
+the run's robot bag as "label=bag:<~/robot_bags/bag_...>" (tools/bag_read.py + tools/replay_robot.py: the bag's joints and IMU played
+back KINEMATICALLY -- no physics -- with t = 0 at the bag's own POLICY SWITCH).
 Frame (default 1920x1080):
-  top     one panel per replay: the H1-2 rendered KINEMATICALLY from state.bin (MuJoCo offscreen, contacts / gravity off), the camera
-          tracking the pelvis from behind and a little to the right (--az-off) along the robot's smoothed heading; a white plumb line and
-          the pelvis z-axis in the panel colour drawn from the pelvis (their angle = the true lean, unmagnified), and a roll gauge with
-          a x10 needle: this sim's 1 s mean (panel colour) vs the robot's last 1 Hz sample (black)
+  top     one panel per input: the H1-2 rendered KINEMATICALLY (MuJoCo offscreen, contacts / gravity off), the camera tracking the
+          pelvis from behind and a little to the right (--az-off) along the smoothed heading; a white plumb line and the pelvis
+          z-axis (the panel colour; black on the robot) drawn from the pelvis (their angle = the true lean, unmagnified), and a roll
+          gauge with a x10 needle: the panel's 1 s mean vs the robot's (bag: its 1 s mean; no bag: its last 1 Hz LEAN sample).
+          The ROBOT panel: joints as recorded (table-C encoder-corrected by the Bridge), IMU attitude, height from forward kinematics
+          (the lowest sole point on the floor), position from leg odometry ("position estimated") or held ("shown in place",
+          --robot-pos inplace): /dog_odom is all zero in these bags
   middle  t (s since the policy switch), the command vx / vy / wz and its phase
-  bottom  ROLL and PITCH strips over the whole window (tools/replay_figure.py's draw_lean: robot 1 Hz samples in black = the reference,
-          each sim in its panel colour, walking commands shaded), a moving cursor; right of the cursor faded
+  bottom  ROLL and PITCH strips over the whole window (tools/replay_figure.py's draw_lean: the robot in black -- from the bag at its
+          full rate, thin, + its 1 s mean, bold; without a bag its 1 Hz LEAN samples --, each sim in its panel colour, walking
+          commands shaded), a moving cursor; right of the cursor faded
 Time base and baselines = tools/replay_gap.py's (tools/replay_align.py): t = 0 at the policy switch, each side relative to its own
-balance stand. The robot appears ONLY as its measured lean: there is no robot-side kinematic recording yet (caption says so).
+balance stand (the robot: the median of its tab log's LEAN lines before the switch, also for the bag trace).
 
   MUJOCO_GL=egl ~/miniconda3/envs/tv/bin/python tools/replay_video.py \
-      "sim, perfect encoders=logs/replay/vid_lm7s_enc02_zero" "sim, ankle gap P6=logs/replay/vid_lm7s_enc02_P6" \
-      --speed 2 --out logs/replay/video/lm7s_enc02_full_2x.mp4
-  ... --auto-window 30 --speed 1         the 30 s (walking >= half of it) where the first two sims differ most in roll (1 s means)
+      "robot (real, playback)=bag:$HOME/robot_bags/bag_2026-11-23_091854_balance_lm7s_enc02" \
+      "sim, ankle gap P6=logs/replay/vid_lm7s_enc02_P6" --speed 2 --out logs/replay/video/real_lm7s_enc02_full_2x.mp4
+  ... --auto-window 30 --speed 1         the 30 s (walking >= 30 % of it) where the robot and the sims differ most (with a bag: the
+                                         (roll, pitch) distance of the 1 s means; without: the sims' roll among themselves)
   ... --t0 85 --t1 115                   a fixed window;  --stills 90,100  PNG frames at these replay times instead of a video
+A third panel ("sim, pre-bag fit=logs/replay/<dir>") is one more label=dir argument.
 """
 import argparse
 import math
@@ -35,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import replay_align as ra  # noqa: E402
 import replay_figure as rf  # noqa: E402
+import replay_robot as rr  # noqa: E402
 
 FONT = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
 FONT_B = "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"
@@ -122,19 +131,30 @@ class Cam:
         return (self.w / 2 + self.k * float(v @ self.r) / z, self.h / 2 - self.k * float(v @ self.u) / z)
 
 
-def pick_window(reps, span, min_moving=0.3, step=0.5):
-    """the span-s window (at least min_moving of it under a walking command) holding the most roll DISAGREEMENT between the sims while
-    walking: score = the integral over its walking samples of the mean pairwise |roll_a - roll_b| of the 1 s means (deg s); among the
-    windows within 2 % of the best, the one whose disagreement centroid sits nearest its middle (the cut opens before the walk)"""
-    T = min(float(r["sim_t"][-1]) for r in reps)
+def pick_window(reps, span, robot=None, segs=None, min_moving=0.3, step=0.5):
+    """the span-s window (at least min_moving of it under a walking command) holding the most DISAGREEMENT while walking.
+    With a robot (bag series): d(t) = the mean over the sims of the (roll, pitch) distance of the 1 s means, robot vs sim,
+        d = sqrt((roll_s - roll_r)^2 + (pitch_s - pitch_r)^2)   (deg);
+    without: the mean pairwise |roll_a - roll_b| between the sims. Score = the integral of d over the window's walking samples (deg s);
+    among the windows within 2 % of the best, the one whose disagreement centroid sits nearest its middle (the cut opens before the walk)"""
+    segs = segs if segs is not None else reps[0]["segs"]
+    T = min([float(r["sim_t"][-1]) for r in reps] + ([float(robot["t"][-1])] if robot is not None else []))
     dt = 0.1
     tg = np.arange(0.0, T, dt)
-    R = [np.interp(tg, r["sim_t"], r["sim_roll1"]) for r in reps]
-    mov = np.array([ra.cmd_at(reps[0]["segs"], t)[3] not in ("stand", "balance") for t in tg])
-    d = np.zeros_like(tg); n = 0
-    for i in range(len(R)):
-        for j in range(i + 1, len(R)):
-            d += np.abs(R[i] - R[j]); n += 1
+    mov = np.array([ra.cmd_at(segs, t)[3] not in ("stand", "balance") for t in tg])
+    d = np.zeros_like(tg); n = 0; comp = np.zeros(2)
+    if robot is not None:
+        rr_, rp_ = np.interp(tg, robot["t"], robot["roll1"]), np.interp(tg, robot["t"], robot["pitch1"])
+        for r in reps:
+            dr_ = np.interp(tg, r["sim_t"], r["sim_roll1"]) - rr_
+            dp_ = np.interp(tg, r["sim_t"], r["sim_pitch1"]) - rp_
+            d += np.hypot(dr_, dp_); n += 1
+            comp += [np.abs(dr_[mov]).mean() if mov.any() else 0.0, np.abs(dp_[mov]).mean() if mov.any() else 0.0]
+    else:
+        R = [np.interp(tg, r["sim_t"], r["sim_roll1"]) for r in reps]
+        for i in range(len(R)):
+            for j in range(i + 1, len(R)):
+                d += np.abs(R[i] - R[j]); n += 1
     d = d / max(n, 1) * mov
     cand = []
     for a0 in np.arange(0.0, max(T - span, 0.0) + 1e-9, step):
@@ -151,7 +171,7 @@ def pick_window(reps, span, min_moving=0.3, step=0.5):
     return a0, a0 + span, sc, mean_d
 
 
-def make_chart(reps, labels, t0, t1, W, Hc, dpi=100):
+def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, robot_base=None, robot_note=""):
     """the chart band as two RGB images (full, future-faded) + pixel maps: x(t), y_roll(v), y_pitch(v), the axes' pixel boxes"""
     import matplotlib
     matplotlib.use("Agg")
@@ -164,15 +184,19 @@ def make_chart(reps, labels, t0, t1, W, Hc, dpi=100):
         return [L / W, 1 - (y_top_px + h_px) / Hc, (W - L - Rm) / W, h_px / Hc]
     axr = fig.add_axes(rect(top_leg + top_ph, ah))
     axp = fig.add_axes(rect(top_leg + top_ph + ah + gap, ah), sharex=axr)
-    h, l = rf.draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=True)
+    h, l = rf.draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=True, robot=robot, blocks=blocks)
     plt.setp(axr.get_xticklabels(), visible=False)
     order = [len(h) - 1] + list(range(len(h) - 1))
     l = [l[i] + ("  (1 s mean; faint = 10 Hz)" if i != len(h) - 1 else "") for i in order]
     fig.legend([h[i] for i in order], l, loc="upper left", bbox_to_anchor=(L / W, 1.0), ncol=len(h), frameon=False, fontsize=11,
                handlelength=2.0, columnspacing=2.2, markerscale=1.6, borderaxespad=0.2)
-    fig.text(L / W, 6 / Hc, "The real robot appears only as its measured lean (1 Hz IMU samples, black): its joint recording is not "
-             "available yet, so there is no robot panel.  Each trace relative to its own balance stand before the switch (tools/replay_gap.py).",
-             fontsize=10.5, color=rf.INK2, ha="left", va="bottom")
+    if robot is not None:
+        cap = (f"Robot: bag IMU (LEAN formula) minus its balance stand roll {robot_base[0]:+.2f} / pitch {robot_base[1]:+.2f} deg (tab LEAN "
+               f"median, as replay_gap.py); sims minus their own.  {robot_note}")
+    else:
+        cap = ("The real robot appears only as its measured lean (1 Hz IMU samples, black): no bag given, so there is no robot panel.  "
+               "Each trace relative to its own balance stand before the switch (tools/replay_gap.py).")
+    fig.text(L / W, 6 / Hc, cap, fontsize=10.5, color=rf.INK2, ha="left", va="bottom")
     fig.canvas.draw()
     img = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].copy()
     def ymap(ax):
@@ -193,13 +217,17 @@ def make_chart(reps, labels, t0, t1, W, Hc, dpi=100):
     return img, faded, xmap, ymap(axr), ymap(axp), boxes
 
 
+ROBOT_ACCENT = (236, 236, 230)      # the robot panel's swatch on the dark label band (its traces are black on the light chart)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("pairs", nargs="+", help="label=<logs/replay/<tag>> recorded with replay_run.sh --record (1-4; 2-3 read best)")
+    ap.add_argument("pairs", nargs="+", help="label=<logs/replay/<tag>> recorded with replay_run.sh --record, or label=bag:<robot bag dir> "
+                                             "(1-4 panels; 2-3 read best)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--t0", type=float, default=0.0, help="replay s (0 = the policy switch)")
-    ap.add_argument("--t1", type=float, default=None, help="default: the end of the shortest replay")
-    ap.add_argument("--auto-window", type=float, default=0.0, help="> 0: pick this many s where the sims differ most in roll while walking")
+    ap.add_argument("--t1", type=float, default=None, help="default: the end of the shortest replay / the bag's joint stream")
+    ap.add_argument("--auto-window", type=float, default=0.0, help="> 0: pick this many s where the panels differ most while walking")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--fps", type=int, default=25)
     ap.add_argument("--size", default="1920x1080")
@@ -209,6 +237,8 @@ def main():
     ap.add_argument("--dist", type=float, default=3.2, help="camera distance (m)")
     ap.add_argument("--fovy", type=float, default=42.0)
     ap.add_argument("--crf", type=int, default=20)
+    ap.add_argument("--robot-pos", default="legodo", choices=("legodo", "inplace"),
+                    help="the robot panel's base position: leg odometry (stance foot held on the floor) or held at its t = 0 position")
     ap.add_argument("--stills", default="", help="comma list of replay times: PNG frames next to --out, no video")
     ap.add_argument("--max-frames", type=int, default=0, help="debug: stop after this many frames")
     a = ap.parse_args()
@@ -217,28 +247,69 @@ def main():
     from PIL import Image, ImageDraw, ImageFont
 
     pairs = rf.parse_pairs(a.pairs)
-    labels = [l for l, _ in pairs]
-    reps = [ra.load_replay(d) for _, d in pairs]
+    kinds = ["bag" if d.startswith("bag:") else "sim" for _, d in pairs]
+    if kinds.count("bag") > 1:
+        sys.exit("one robot bag per video")
+    sim_pairs = [(l, d) for (l, d), k in zip(pairs, kinds) if k == "sim"]
+    reps = [ra.load_replay(d) for _, d in sim_pairs]
     runs = {os.path.dirname(r["plan"]["log"]) for r in reps}
     if len(runs) > 1:
         sys.exit(f"the replays are of different robot runs: {sorted(runs)}")
-    states = []
-    for (lab, d), r in zip(pairs, reps):
-        t, Q, info = ra.load_state(r)
-        states.append((t, Q))
-        print(f"[state] {lab}: {info['n']} rows, clock offset {info['offset']:.3f} s (pelvis rms {info['rms_m']:.1e} m), seq gaps "
-              f"{info['seq_gaps']}, replay t {t[0]:.1f} .. {t[-1]:.1f} s, falls {r['falls']}")
-    t_end = min(min(float(r["sim_t"][-1]) for r in reps), min(float(s[0][-1]) for s in states))
+    R = None
+    if "bag" in kinds:
+        bag = os.path.expanduser(pairs[kinds.index("bag")][1][4:])
+        R = rr.load_robot(bag, plan=reps[0]["plan"] if reps else None)       # exits if the bag is another run than the plan's
+        al = R["align"]
+        print(f"[bag] {R['bag']}: switch {al['balance']} -> {al['walk']} from /MovementModule/policy_active; residuals tab line "
+              f"{al['res_tab'] * 1e3:+.1f} ms, first command {al['res_cmd'] * 1e3:+.1f} ms, LEAN-line fit {al['res_lean'] * 1e3:+.1f} ms; "
+              f"robot baseline (tab LEAN median) roll {R['base'][0]:+.3f} pitch {R['base'][1]:+.3f} (the bag's own balance median "
+              f"{R['own_base'][0]:+.3f} / {R['own_base'][1]:+.3f})")
+        lc = al["lean_check"]
+        if lc:
+            print(f"[bag] roll vs the tab's {lc['n']} LEAN lines: |err| max {lc['roll_absmax_at0']:.3f} rms {lc['roll_rms_at0']:.3f} deg")
+    plan = reps[0]["plan"] if reps else R["plan"]
+    segs = plan["segments"]
+    blocks = ra.blocks_of(segs)
+    run_name = os.path.basename(os.path.dirname(plan["log"]))
+    walk = plan["walk"]
+    robot = {k[4:]: v for k, v in R.items() if k.startswith("rob_")} if R else None
+
+    # the panels in the order given: (kind, label, colour, (t, Q), replay or None)
+    states, panels = [], []
+    si = 0
+    for (lab, d), k in zip(pairs, kinds):
+        if k == "sim":
+            r = reps[si]
+            t, Q, info = ra.load_state(r)
+            print(f"[state] {lab}: {info['n']} rows, clock offset {info['offset']:.3f} s (pelvis rms {info['rms_m']:.1e} m), seq gaps "
+                  f"{info['seq_gaps']}, replay t {t[0]:.1f} .. {t[-1]:.1f} s, falls {r['falls']}")
+            panels.append({"kind": "sim", "label": lab, "hex": rf.SERIES[si % len(rf.SERIES)], "state": (t, Q), "rep": r})
+            si += 1
+        else:
+            panels.append({"kind": "bag", "label": lab, "hex": rf.ROBOT, "state": None, "rep": None})
+    if R:
+        anchor = None
+        sp = next((p for p in panels if p["kind"] == "sim"), None)
+        if sp:                                       # the robot starts where the first sim starts: light and floor read alike
+            q0 = ra.qpos_at(*sp["state"], 0.0)
+            anchor = (float(q0[0]), float(q0[1]), ra.yaw_of(q0[3:7]))
+        t, Q, info = rr.robot_state(R, a.robot_pos, anchor=anchor)
+        p = next(p for p in panels if p["kind"] == "bag")
+        p["state"] = (t, Q)
+        print(f"[state] {p['label']}: {info['n']} frames at {info['hz']:g} Hz, replay t {t[0]:.1f} .. {t[-1]:.1f} s, pelvis z median "
+              f"{info['z_med']:.3f} m, position: {'leg odometry' if a.robot_pos == 'legodo' else 'held in place'}")
+    ends = [float(r["sim_t"][-1]) for r in reps] + [float(p["state"][0][-1]) for p in panels]
+    t_end = min(ends)
     if a.auto_window > 0:
-        t0, t1, sc, md = pick_window(reps, a.auto_window)
-        print(f"[window] {t0:.1f} .. {t1:.1f} s: the sims' 1 s roll means differ by {md:.2f} deg on average while walking "
-              f"({sc:.1f} deg s in the window)")
+        t0, t1, sc, md = pick_window(reps, a.auto_window, robot=robot, segs=segs)
+        what = "robot vs sim (roll, pitch) 1 s means" if robot is not None else "the sims' 1 s roll means"
+        print(f"[window] {t0:.1f} .. {t1:.1f} s: {what} differ by {md:.2f} deg on average while walking ({sc:.1f} deg s in the window)")
     else:
         t0, t1 = a.t0, (a.t1 if a.t1 is not None else t_end)
     t1 = min(t1, t_end)
 
     W, H = (int(v) for v in a.size.split("x"))
-    N = len(reps)
+    N = len(panels)
     PH = int(round(H * a.panel_frac)) // 2 * 2
     HB = 46                                    # the command band
     Hc = H - PH - HB
@@ -251,63 +322,71 @@ def main():
     li = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_LIGHT, "sun")
     light0 = m.light_pos[li].copy()
 
-    # camera paths: the pelvis xy and the heading, smoothed (centred Gaussian: 0.5 s / 1.0 s) on each state's 50 Hz grid
-    paths = []
-    for t, Q in states:
+    # camera paths: the pelvis xy and the heading, smoothed (centred Gaussian: 0.5 s / 1.0 s) on each state's own grid
+    for p in panels:
+        t, Q = p["state"]
+        hz = 1.0 / float(np.median(np.diff(t)))
         yaw = np.unwrap(np.array([ra.yaw_of(q) for q in Q[:, 3:7]]))
-        paths.append((t, gauss_smooth(Q[:, 0], 25), gauss_smooth(Q[:, 1], 25), gauss_smooth(yaw, 50)))
-
-    colors = [rf.SERIES[i % len(rf.SERIES)] for i in range(N)]
-    rgb = [hex_rgb(c) for c in colors]
-    chart, chart_faded, xmap, ymr, ymp, boxes = make_chart(reps, labels, t0, t1, W, Hc)
+        p["path"] = (t, gauss_smooth(Q[:, 0], 0.5 * hz), gauss_smooth(Q[:, 1], 0.5 * hz), gauss_smooth(yaw, 1.0 * hz))
+        p["rgb"] = ROBOT_ACCENT if p["kind"] == "bag" else hex_rgb(p["hex"])
+    pos_note = ("position estimated (leg odometry)" if a.robot_pos == "legodo" else "shown in place") if R else ""
+    robot_note = (f"Robot position: {'leg odometry' if a.robot_pos == 'legodo' else 'held in place'} (/dog_odom is all zero)."
+                  if R else "")
+    chart, chart_faded, xmap, ymr, ymp, boxes = make_chart(reps, [l for l, _ in sim_pairs], t0, t1, W, Hc, robot=robot, blocks=blocks,
+                                                           robot_base=R["base"] if R else None, robot_note=robot_note)
     f_lab = ImageFont.truetype(FONT_B, 27); f_small = ImageFont.truetype(FONT, 16); f_g = ImageFont.truetype(FONT, 15)
     f_gb = ImageFont.truetype(FONT_B, 18); f_gm = ImageFont.truetype(FONT_M, 18)
     f_hdr = ImageFont.truetype(FONT, 22); f_hdr_m = ImageFont.truetype(FONT_M, 22); f_hdr_b = ImageFont.truetype(FONT_B, 22)
     ink, ink2, surf = hex_rgb(rf.INK), hex_rgb(rf.INK2), hex_rgb(rf.SURFACE)
-    run_name = os.path.basename(next(iter(runs)))
-    rob = reps[0]
+    rob1 = reps[0] if reps else None
 
     def val_at(r, key, t):
         return float(np.interp(t, r["sim_t"], r["sim_" + key + "1"]))
 
     def rob_at(t):
-        i = int(np.searchsorted(rob["rob_t"], t, side="right")) - 1
-        return (None, None) if i < 0 else (float(rob["rob_roll"][i]), float(rob["rob_pitch"][i]))
+        """the robot's comparable value: with a bag its 1 s trailing mean at t, without its last 1 Hz LEAN sample"""
+        if robot is not None:
+            if t < robot["t"][0] or t > robot["t"][-1]:
+                return None, None
+            return float(np.interp(t, robot["t"], robot["roll1"])), float(np.interp(t, robot["t"], robot["pitch1"]))
+        i = int(np.searchsorted(rob1["rob_t"], t, side="right")) - 1
+        return (None, None) if i < 0 else (float(rob1["rob_roll"][i]), float(rob1["rob_pitch"][i]))
 
-    def gauge(dr, x0, y0, c, v_sim, v_rob):
+    def gauge(dr, x0, y0, rows):
         """roll gauge, needle x10: 0 = up, + (right side down) = clockwise, as the robot seen from behind; ticks every 1 deg to +-3.
-        Left column: the numbers (sim = this panel's 1 s mean, robot = its last 1 Hz sample), right: the dial"""
+        rows = [(name, value or None, rgb, needle width)]: left column the numbers (1 s means), right the dial"""
         gw, gh = 318, 124
         dr.rounded_rectangle([x0, y0, x0 + gw, y0 + gh], radius=10, fill=(252, 252, 251, 228))
         dr.text((x0 + 12, y0 + 8), "roll", font=f_gb, fill=ink + (255,))
-        dr.text((x0 + 12 + dr.textlength("roll ", font=f_gb), y0 + 10), "(needle x10)", font=f_g, fill=ink2 + (255,))
-        dr.rectangle([x0 + 12, y0 + 52, x0 + 32, y0 + 58], fill=c + (255,))
-        dr.text((x0 + 40, y0 + 43), f"sim    {v_sim:+.2f}°", font=f_gm, fill=ink + (255,))
-        dr.rectangle([x0 + 12, y0 + 85, x0 + 32, y0 + 88], fill=ink + (255,))
-        dr.text((x0 + 40, y0 + 75), "robot  —" if v_rob is None else f"robot  {v_rob:+.2f}°", font=f_gm, fill=ink + (255,))
-        cx, cy, R = x0 + 240, y0 + 106, 66
+        dr.text((x0 + 12 + dr.textlength("roll ", font=f_gb), y0 + 10), "(1 s, needle x10)", font=f_g, fill=ink2 + (255,))
+        for k, (name, v, c, wd) in enumerate(rows):
+            yy = y0 + 43 + 32 * k
+            dr.rectangle([x0 + 12, yy + 9 - (wd > 4) * 2, x0 + 32, yy + 12 + (wd > 4) * 1], fill=c + (255,))
+            dr.text((x0 + 40, yy), f"{name:6s} —" if v is None else f"{name:6s} {v:+.2f}°", font=f_gm, fill=ink + (255,))
+        cx, cy, Rd = x0 + 240, y0 + 106, 66
         for k in range(-3, 4):
             an = math.radians(10 * k)
-            r0 = R - (12 if k % 2 == 0 else 7)
-            dr.line([cx + r0 * math.sin(an), cy - r0 * math.cos(an), cx + R * math.sin(an), cy - R * math.cos(an)], fill=ink2 + (255,), width=2)
+            r0 = Rd - (12 if k % 2 == 0 else 7)
+            dr.line([cx + r0 * math.sin(an), cy - r0 * math.cos(an), cx + Rd * math.sin(an), cy - Rd * math.cos(an)], fill=ink2 + (255,), width=2)
             if k in (-2, 0, 2):
-                s = "0" if k == 0 else f"{k:+d}°"
-                tw = dr.textlength(s, font=f_g)
-                dr.text((cx + (R + 10) * math.sin(an) - tw / 2, cy - (R + 10) * math.cos(an) - 17), s, font=f_g, fill=ink2 + (255,))
-        def needle(v, col, wd, ln):
+                s_ = "0" if k == 0 else f"{k:+d}°"
+                tw = dr.textlength(s_, font=f_g)
+                dr.text((cx + (Rd + 10) * math.sin(an) - tw / 2, cy - (Rd + 10) * math.cos(an) - 17), s_, font=f_g, fill=ink2 + (255,))
+        for k, (name, v, c, wd) in enumerate(rows):
+            if v is None:
+                continue
             an = math.radians(10 * max(-4.0, min(4.0, v)))
-            dr.line([cx, cy, cx + ln * math.sin(an), cy - ln * math.cos(an)], fill=col + (255,), width=wd)
-        needle(v_sim, c, 6, R - 3)
-        if v_rob is not None:
-            needle(v_rob, ink, 3, R - 14)
+            ln = Rd - 3 - 11 * k
+            dr.line([cx, cy, cx + ln * math.sin(an), cy - ln * math.cos(an)], fill=c + (255,), width=wd)
         dr.ellipse([cx - 5, cy - 5, cx + 5, cy + 5], fill=ink + (255,))
 
     def panel(i, t):
-        ts, Q = states[i]
+        P = panels[i]
+        ts, Q = P["state"]
         q = ra.qpos_at(ts, Q, t)
         d.qpos[:] = 0.0
-        d.qpos[adr:adr + 7 + Q.shape[1] - 7] = q
-        pt, sx, sy, syaw = paths[i]
+        d.qpos[adr:adr + Q.shape[1]] = q
+        pt, sx, sy, syaw = P["path"]
         lx, ly, yw = float(np.interp(t, pt, sx)), float(np.interp(t, pt, sy)), float(np.interp(t, pt, syaw))
         m.light_pos[li] = light0 + np.array([lx, ly, 0.0])     # the directional light's shadow box follows the robot
         mujoco.mj_forward(m, d)
@@ -322,40 +401,58 @@ def main():
         p0 = q[0:3]; zb = quat_R(q[3:7])[:, 2]
         Lz = 1.05
         a0, a1, a2 = C.px(p0), C.px(p0 + Lz * zb), C.px(p0 + np.array([0.0, 0.0, Lz]))
-        dr.line([a0, a1], fill=rgb[i] + (255,), width=4)                 # the pelvis z-axis
+        if P["kind"] == "bag":
+            dr.line([a0, a1], fill=(255, 255, 255, 210), width=7)          # the pelvis z-axis: black with a white rim
+            dr.line([a0, a1], fill=ink + (255,), width=4)
+        else:
+            dr.line([a0, a1], fill=P["rgb"] + (255,), width=4)             # the pelvis z-axis
         dr.line([a0, a2], fill=(255, 255, 255, 235), width=2)             # the plumb line
         dr.ellipse([a0[0] - 4, a0[1] - 4, a0[0] + 4, a0[1] + 4], fill=(255, 255, 255, 255))
         # the label band
         dr.rectangle([0, 0, PW, 50], fill=(8, 12, 18, 170))
-        dr.rectangle([0, 0, PW, 6], fill=rgb[i] + (255,))
-        dr.rectangle([14, 17, 34, 37], fill=rgb[i] + (255,))
-        dr.text((44, 10), labels[i], font=f_lab, fill=(255, 255, 255, 255))
-        tag = f"{reps[i]['tag']}  (enc {reps[i]['enc'][:12]})"
+        dr.rectangle([0, 0, PW, 6], fill=P["rgb"] + (255,))
+        dr.rectangle([14, 17, 34, 37], fill=P["rgb"] + (255,))
+        dr.text((44, 10), P["label"], font=f_lab, fill=(255, 255, 255, 255))
+        if P["kind"] == "bag":
+            tag = f"{R['bag'][4:21]}  ·  {R['walk']}"
+            note = ["kinematic playback of the bag: joints (table-C corrected),", f"IMU attitude, height from FK, {pos_note}"]
+        else:
+            tag = f"{P['rep']['tag']}  (enc {P['rep']['enc'][:12]})"
+            note = ["closed-loop MuJoCo replay of the same commands"]
         tw = dr.textlength(tag, font=f_small)
-        if 44 + dr.textlength(labels[i], font=f_lab) + 24 + tw < PW - 12:
+        if 44 + dr.textlength(P["label"], font=f_lab) + 24 + tw < PW - 12:
             dr.text((PW - 12 - tw, 18), tag, font=f_small, fill=(200, 205, 212, 255))
-        v_r = val_at(reps[i], "roll", t); v_p = val_at(reps[i], "pitch", t)
-        rr, rp = rob_at(t)
-        gauge(dr, 14, PH - 138, rgb[i], v_r, rr)
-        ps = f"pitch  sim {v_p:+.2f}°" + ("" if rp is None else f"   robot {rp:+.2f}°")
+        y = 58
+        for line in note + ["white = vertical, " + ("black" if P["kind"] == "bag" else "colour") + " = pelvis axis"]:
+            dr.text((PW - 12 - dr.textlength(line, font=f_g), y), line, font=f_g, fill=(220, 224, 230, 255))
+            y += 20
+        rr_, rp_ = rob_at(t)
+        if P["kind"] == "bag":
+            rows = [("robot", rr_, ink, 6)]
+            ps = "pitch  robot " + ("—" if rp_ is None else f"{rp_:+.2f}°") + "  (1 s mean)"
+            if robot is not None and t > robot["t"][-1]:
+                dr.text((14, 58), "bag joint stream ended", font=f_gb, fill=(255, 220, 120, 255))
+        else:
+            v_r = val_at(P["rep"], "roll", t); v_p = val_at(P["rep"], "pitch", t)
+            rows = [("sim", v_r, P["rgb"], 6), ("robot", rr_, ink, 3)]
+            ps = f"pitch  sim {v_p:+.2f}°" + ("" if rp_ is None else f"   robot {rp_:+.2f}°")
+        gauge(dr, 14, PH - 138, rows)
         tw = dr.textlength(ps, font=f_g)
         dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
         dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
-        dr.text((PW - 12 - dr.textlength("white = vertical, colour = pelvis axis", font=f_g), 58),
-                "white = vertical, colour = pelvis axis", font=f_g, fill=(220, 224, 230, 255))
         return np.asarray(Image.alpha_composite(img, ov).convert("RGB"))
 
     def band(t):
         im = Image.new("RGB", (W, HB), surf)
         dr = ImageDraw.Draw(im)
-        vx, vy, wz, ph = ra.cmd_at(rob["segs"], t)
+        vx, vy, wz, ph = ra.cmd_at(segs, t)
         x = 22
         for txt, f, col in ((f"t {t:+6.1f} s", f_hdr_m, ink), ("command", f_hdr, ink2),
                             (f"vx {vx:+.2f}  vy {vy:+.2f} m/s  wz {wz:+.2f} rad/s", f_hdr_m, ink),
                             (ra.PHASE_TEXT.get(ph, ph) if ph != "balance" else "balance stand (before the switch)", f_hdr_b, ink)):
             dr.text((x, 9), txt, font=f, fill=col)
             x += dr.textlength(txt, font=f) + (40 if f is not f_hdr else 14)
-        rt = f"{rob['walk']} · robot run {run_name[5:20]} · {a.speed:g}x speed"
+        rt = f"{walk} · robot run {run_name[5:20]} · {a.speed:g}x speed"
         dr.text((W - 22 - dr.textlength(rt, font=f_hdr), 9), rt, font=f_hdr, fill=ink2)
         dr.line([0, HB - 1, W, HB - 1], fill=hex_rgb(rf.GRID), width=1)
         return np.asarray(im)
@@ -367,12 +464,17 @@ def main():
             if xc < x1:
                 img[y0:y1, max(xc, x0):x1] = chart_faded[y0:y1, max(xc, x0):x1]
         im = Image.fromarray(img); dr = ImageDraw.Draw(im)
-        for (y0, y1, x0, x1), ym, key in zip(boxes, (ymr, ymp), ("roll", "pitch")):
+        rv = rob_at(t) if robot is not None else (None, None)
+        for (y0, y1, x0, x1), ym, key, rvv in zip(boxes, (ymr, ymp), ("roll", "pitch"), rv):
             if x0 <= xc <= x1:
                 dr.line([xc, y0, xc, y1], fill=ink, width=2)
-                for i, r in enumerate(reps):
-                    yv = min(max(ym(val_at(r, key, t)), y0), y1)
-                    dr.ellipse([xc - 6, yv - 6, xc + 6, yv + 6], fill=rgb[i], outline=surf, width=2)
+                for p in panels:
+                    if p["kind"] == "sim":
+                        yv = min(max(ym(val_at(p["rep"], key, t)), y0), y1)
+                        dr.ellipse([xc - 6, yv - 6, xc + 6, yv + 6], fill=p["rgb"], outline=surf, width=2)
+                if rvv is not None:
+                    yv = min(max(ym(rvv), y0), y1)
+                    dr.ellipse([xc - 6, yv - 6, xc + 6, yv + 6], fill=ink, outline=surf, width=2)
         return np.asarray(im)
 
     def frame(t):
@@ -389,8 +491,8 @@ def main():
     if a.stills:
         base = os.path.splitext(a.out)[0]
         os.makedirs(os.path.dirname(os.path.abspath(base)), exist_ok=True)
-        for s in a.stills.split(","):
-            t = float(s)
+        for s_ in a.stills.split(","):
+            t = float(s_)
             p = f"{base}_t{t:+06.1f}.png"
             Image.fromarray(frame(t)).save(p)
             print(f"[still] t {t:+.1f} s -> {p}")
