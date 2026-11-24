@@ -72,9 +72,14 @@ BAGS = {                                    # short name -> bag dir (11-23 10483
     "1123_t94": "bag_2026-11-23_105404_balance_s5_t94",
     "1124_114112": "bag_2026-11-24_114112_balance_lm7t_enc02_uni",
     "1124_114159": "bag_2026-11-24_114159_balance_lm7t_enc02_uni",
+    # recorded 11-24 afternoon, added after the scans: HELD-OUT only (quiet rule, closure, the fitted sets; never scanned)
+    "1124_160401_cover": "bag_2026-11-24_160401_balance_lm7t_enc02_cover",
+    "1124_161335_surg": "bag_2026-11-24_161335_balance_lm7t_t58w_surg",
+    "1124_161813_surg": "bag_2026-11-24_161813_balance_lm7t_t58w_surg",
 }
 TRAIN = ["1120_t28w", "1123_enc02", "1123_t58", "1123_t94"]
-HELD = ["1124_114112", "1124_114159"]
+NEW = ["1124_160401_cover", "1124_161335_surg", "1124_161813_surg"]
+HELD = ["1124_114112", "1124_114159"] + NEW
 PAIRS = {"ankle_pitch": (4, 10), "hip_roll": (2, 8), "ankle_roll": (5, 11), "hip_pitch": (1, 7), "knee": (3, 9)}
 PARAMS = [f"{j}_{p}" for j in PAIRS for p in ("d", "c")]
 P6 = {"ankle_pitch_d": -0.061}
@@ -212,11 +217,16 @@ def usable():
     return [n for n in BAGS if os.path.exists(os.path.join(OUTD, "quiet", n + ".json")) and quiet_of(n).get("usable")]
 
 
+def scanned():
+    """the bags the scans ran on (the held-out-only NEW bags excluded)"""
+    return [n for n in usable() if n not in NEW]
+
+
 def cmd_quiet(a):
     os.makedirs(os.path.join(OUTD, "quiet"), exist_ok=True)
     kin = rr.Kin()
     rows = []
-    for name in BAGS:
+    for name in (a.bags.split(",") if a.bags else BAGS):
         B = br.load(bag_path(name))
         try:
             R = rr.load_robot(bag_path(name))
@@ -260,8 +270,11 @@ def cmd_quiet(a):
                 "knee_tau_R", "foot_up_mm", "dq_p99", "gyro_p99", "roll", "pitch"]
         wr = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         wr.writeheader()
-        for name, info, *_ in rows:
-            for w in info["windows"]:
+        for name in BAGS:                                   # every bag with a quiet json (also those not re-run with --bags)
+            fq = os.path.join(OUTD, "quiet", name + ".json")
+            if not os.path.exists(fq):
+                continue
+            for w in json.load(open(fq))["windows"]:
                 wr.writerow({"bag": name, **{k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in w.items()}})
     return 0
 
@@ -474,7 +487,7 @@ def crossings(cur, key):
 
 
 def cmd_scan1(a):
-    names = usable()
+    names = scanned()
     params = a.params.split(",") if a.params else PARAMS
     ensure([(n, {p: v}, (0, 0)) for n in names for p in params for v in scan1_values(p)], a.j)
     # refine: 1 mrad steps within +-4 mrad of each bag's coarse minimum
@@ -489,7 +502,7 @@ def cmd_scan1(a):
 
 
 def cmd_scan2(a):
-    names = usable()
+    names = scanned()
     for px, py in GRIDS2:
         xs = grid(APD_LO, SCAN1_HALF, 0.01) if px == "ankle_pitch_d" else grid(-SCAN1_HALF, SCAN1_HALF, 0.01)
         ys = grid(-SCAN1_HALF, SCAN1_HALF, 0.01)
@@ -560,7 +573,7 @@ def imu_search(names, start, joints=None, steps=(0.4, 0.2, 0.1, 0.05), jobs=8):
 
 
 def cmd_imu(a):
-    names = usable()
+    names = scanned()
     ensure([(n, {}, (0, 0)) for n in names], a.j)
     # a pure attitude offset shifts the settled divergence by itself (d -> d + r0): the L1 optimum starts at minus the medians
     tr = [n for n in TRAIN if n in names]
@@ -587,7 +600,7 @@ SHIFT_APD = (0.0, -0.02, -0.04, -0.06, -0.08, -0.1)
 def cmd_shiftcheck(a):
     """is a real IMU offset the constant shift J_c assumes? per bag and ankle_pitch_d in SHIFT_APD: simulate the IMU offset
     (r0, p0) = (-median d_roll, -median d_pitch) of that point and compare its J with the J_c predicted from the zero-IMU windows"""
-    names = usable()
+    names = scanned()
     reqs = []
     for n in names:
         for x in SHIFT_APD:
@@ -765,7 +778,7 @@ def fmt_x(v, unit="mrad"):
 def cmd_report(a):
     import matplotlib
     matplotlib.use("Agg")
-    names = usable()
+    names = scanned()
     L = []
     P = lambda s="": L.append(s)
     # the quiet windows and the zero-offset baseline
@@ -894,6 +907,7 @@ def cmd_report(a):
     P("### Held-out: the sets fitted on the 11-20 / 11-23 bags (J per bag, deg; the 11-24 rows are held out)")
     P()
     sets = heldout_sets()
+    names = usable()
     P("| set | parameters (mrad; IMU deg) | " + " | ".join(names) + " | pooled train |")
     P("|---|---|" + "---|" * (len(names) + 1))
     for lab, p, m in sets:
@@ -916,8 +930,8 @@ def cmd_report(a):
 
 # ── figures (the dataviz reference palette, light; bags = categorical slots 1-5 in fixed order + a marker shape each) ──────────────
 SURFACE, INK, INK2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#8a8984", "#e4e3df"
-SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
-MARKS = ["o", "s", "^", "D", "v", "P"]
+SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+MARKS = ["o", "s", "^", "D", "v", "P", "X", "h"]
 SEQ = ["#cde2fb", "#b7d3f6", "#9ec5f4", "#86b6ef", "#6da7ec", "#5598e7", "#3987e5", "#2a78d6", "#256abf", "#1c5cab", "#184f95",
        "#104281", "#0d366b"]
 
@@ -1034,7 +1048,7 @@ def plot_closure(path):
             allv = [f(r) for r in C if r["bag"] == n]
             ax.plot([i - 0.35, i + 0.35], [np.mean(allv)] * 2, color=INK, lw=1.6)
         ax.set_xticks(range(len(names)))
-        ax.set_xticklabels([n.replace("_", "\n", 1) for n in names], fontsize=8.5, color=INK2)
+        ax.set_xticklabels([n.replace("_", "\n") for n in names], fontsize=8, color=INK2)
         ax.set_title(lab, color=INK, fontsize=10, loc="left")
     fig.suptitle("Kinematic closure in the quiet stands: the robot's own FK of its feet (zero offsets, IMU attitude); flat soles read 0",
                  x=0.03, ha="left", fontsize=12, color=INK, fontweight="bold")
@@ -1086,6 +1100,7 @@ def main():
     ap.add_argument("cmd", choices=("quiet", "verify", "closure", "scan1", "scan2", "imu", "shiftcheck", "fit", "heldout", "report"))
     ap.add_argument("-j", type=int, default=8)
     ap.add_argument("--params", default="", help="scan1: a comma list of parameters (default all ten)")
+    ap.add_argument("--bags", default="", help="quiet: a comma list of bag short names (default all)")
     a = ap.parse_args()
     os.makedirs(OUTD, exist_ok=True)
     return {"quiet": cmd_quiet, "verify": cmd_verify, "closure": cmd_closure, "scan1": cmd_scan1, "scan2": cmd_scan2, "imu": cmd_imu, "shiftcheck": cmd_shiftcheck, "fit": cmd_fit,
