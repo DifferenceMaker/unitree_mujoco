@@ -140,6 +140,18 @@ Worked: 70 Nm of stance abduction torque -> 0.10 rad = 5.8 deg between the encod
 
 Tables: logs/replay/motor/tables_all.md (all variants, all metrics), stance_compliance.md, foot_edge.md (local, logs/ is not tracked).
 
+## Post hoc 4: both partial explanations together (the best current guess of a robot-like plant)
+
+| variant | moving roll below base | falls | lean into step uni / cover / surg1 (robot +0.71 / +1.38 / +1.64) | right-turn rightward drift m/s (robot +0.05 .. +0.17) | left-turn rightward drift (robot +0.02 .. +0.09) | median moving-roll rmse (base 1.83) |
+|---|---|---|---|---|---|---|
+| g20flexR: hip gear loss 0.2 + right hip-roll flex 0.00145 rad/Nm | 7 / 8 | 0 | +1.70 / +1.33 / +0.91 | +0.05 .. +0.07 | +0.02 .. +0.03 | 1.43 |
+| g20flexRFap: the same + the fitted pitch-chain offset (F_ap) | 7 / 8 | 0 | +1.07 / +1.17 / +0.24 | +0.05 .. +0.25 | +0.01 .. +0.09 | 1.72 |
+| g20flexR2: the flex doubled | 0 / 4 | 5 runs fall, 3 never start | — | — | — | 3.79 |
+
+g20flexR is the first sim that shows all three of the robot's habits at once (leans into a sideways step, drifts right in both turn
+directions, lower walking-roll error) without falling. It still does not rank the three 11-24 policies like the robot (b1, b3 fail),
+and it was tuned after seeing the earlier variants: a lead to test on new robot runs, not a validated model.
+
 ## The post hoc variant table (logs/replay/motor/extra_variants.sh, as sourced by tools/replay_motor_runs.sh)
 
 ```bash
@@ -164,4 +176,9 @@ VAR[flexLh]="2|-|-|zero|-|2:0.0007"
 VAR[flexLR]="2|-|-|zero|-|2:0.00145,8:0.00145"
 VAR[flexLg20]="2|-|-|zero|0.2,0,0|2:0.00145"
 VAR[flexR]="2|-|-|zero|-|8:0.00145"
+# POST HOC 4 (02:35): the two partial explanations together = the best current guess of a robot-like plant; with and without the
+# fitted pitch-chain encoder offset (F_ap of REPLAY_FITTED_2026-11-24)
+VAR[g20flexR]="2|-|-|zero|0.2,0,0|8:0.00145"
+VAR[g20flexRFap]="2|-|-|0.00000 0.00000 0.00000 0.00000 -0.06750 0.00000 0.00000 0.00000 0.00000 0.00000 0.03750 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000 0.00000|0.2,0,0|8:0.00145"
+VAR[g20flexR2]="2|-|-|zero|0.2,0,0|8:0.0029"
 ```

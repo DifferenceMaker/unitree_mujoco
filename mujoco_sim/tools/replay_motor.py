@@ -68,7 +68,10 @@ def main():
         for n in ["base"] + names:
             d = os.path.join(SIM, "logs", "replay", f"fit_{run}_zero" if n == "base" else f"mot_{run}_{n}")
             if os.path.exists(os.path.join(d, "rows.csv")) and os.path.exists(os.path.join(d, "record.json")):
-                RA["sim"][n] = one(d, rob)
+                try:
+                    RA["sim"][n] = one(d, rob)
+                except StopIteration:                                       # rows.csv never left the balance settle: no walk to compare
+                    print(f"[replay_motor] {os.path.basename(d)}: no replay segment (fell or failed before the switch) -- left out", file=sys.stderr)
         A["runs"][run] = RA
     os.makedirs(OUT, exist_ok=True)
     json.dump(A, open(os.path.join(OUT, "analysis.json"), "w"), indent=1, default=float)
