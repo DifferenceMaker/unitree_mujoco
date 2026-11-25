@@ -14,3 +14,4 @@ unitree_robots/h1_2/*_stumble[0-9]*.xml.*.tmp
 unitree_robots/h1_2/*_r2s_*.xml
 unitree_robots/h1_2/*_r2s_*.xml.*.tmp
 mujoco_sim/.r2s_*.sh
+simulate_r2s/

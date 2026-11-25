@@ -595,6 +595,16 @@ OL_CONFIGS = {
     "kneefric6":   {"fric": {3: 6.0, 9: 6.0}},
     "anklefric2":  {"fric": {j: 2.0 for j in _AN}},
     "nocap":       {"cap_scale": 100.0},
+    # 2026-11-25: friction that GROWS WITH THE LOAD (gear loss), tau_link = tau - eff |tau| tanh(dq / 0.05): the gear takes a share
+    # eff of the transmitted torque, against the motion. Worked: eff 0.2, a stance hip carrying 80 Nm while moving -> 16 Nm lost;
+    # the same hip swinging at 10 Nm -> 2 Nm (which is what the swing identification saw: Coulomb friction <= 2 Nm).
+    "effH10":      {"eff": {j: 0.10 for j in (0, 1, 2, 6, 7, 8)}},
+    "effH20":      {"eff": {j: 0.20 for j in (0, 1, 2, 6, 7, 8)}},
+    "effH30":      {"eff": {j: 0.30 for j in (0, 1, 2, 6, 7, 8)}},
+    "effL20":      {"eff": {j: 0.20 for j in range(12)}},
+    "effL30":      {"eff": {j: 0.30 for j in range(12)}},
+    "effL20fric3": {"eff": {j: 0.20 for j in range(12)}, "fric": {j: 3.0 for j in _HK}},
+    "effhR30":     {"eff": {2: 0.30, 8: 0.30}},
     "cap1.0":      {"cap_scale": 1.0 / 0.6},
 }
 OL_H = (0.05, 0.1, 0.2, 0.3)
@@ -620,6 +630,9 @@ def openloop_run(OL, R, wins, cfg, H=0.3):
     for j, v in cfg.get("damp", {}).items():
         m.dof_damping[dofs[j]] = v
     delay = int(cfg.get("delay", 2))
+    eff = np.zeros(27)
+    for j, v in cfg.get("eff", {}).items():
+        eff[j] = v
     cap_win = OL.cap_win * float(cfg.get("cap_scale", 1.0))
     kp_, kd_ = OL.kp, OL.kd * kds
     nH = int(round(H / dt))
@@ -645,6 +658,7 @@ def openloop_run(OL, R, wins, cfg, H=0.3):
                 fifo.append(wire)
                 wq = fifo.pop(0)
                 tau = tq * (kp_ * (wq - q) - kd_ * dq)
+                tau = tau - eff * np.abs(tau) * np.tanh(dq / 0.05)        # load-dependent gear loss (0 unless the config asks)
                 d.ctrl[:] = np.clip(tau, -OL.ctrlrange, OL.ctrlrange)
                 if n in hidx:
                     k = hidx.index(n)

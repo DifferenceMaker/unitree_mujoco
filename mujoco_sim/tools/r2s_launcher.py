@@ -5,7 +5,8 @@
 The exam's launchers pick the sim's scene by rewriting simulate/config.yaml, one file shared by every rig on this PC: a variant scene
 launched while an exam rig starts could reach the exam's sim (memory: sim-rig-plant-variant-leak). The copy differs in three places only:
   1. it does not write config.yaml;            2. it passes the scene to the sim itself (unitree_mujoco -s <scene>, which overrides the yaml);
-  3. it forwards BRIDGE_TAU_CAP_FRAC to the container when set (the Bridge already reads it; the exam launcher does not forward it).
+  3. it forwards BRIDGE_TAU_CAP_FRAC to the container when set (the Bridge already reads it; the exam launcher does not forward it);
+  4. R2S_MJ_BIN picks another sim binary (tools/r2s_sim_build.sh: the copy with the load-dependent gear loss).
 Every patch must hit exactly once, else this exits non-zero and nothing is launched (the original changed: look before trusting it)."""
 import os
 import sys
@@ -17,6 +18,7 @@ PATCH = {
   sed -i "s/robot_scene: \\"[^\\"]*\\"/robot_scene: \\"$SCENE\\"/" "$MUJOCO/simulate/config.yaml"
 fi''', ''': # r2s copy: the scene goes to the sim with -s, simulate/config.yaml is not written'''),
         ('''"$MJ_BIN" -r h1_2 -i "$SDK_DOM" -n lo <''', '''"$MJ_BIN" -r h1_2 -i "$SDK_DOM" -n lo -s "$SCENE" <'''),
+        ('''MJ_BIN="$MUJOCO/simulate/build/unitree_mujoco"''', '''MJ_BIN="${R2S_MJ_BIN:-$MUJOCO/simulate/build/unitree_mujoco}"'''),
         ('''-e BRIDGE_LOCKSTEP="$LOCKSTEP"''', '''${BRIDGE_TAU_CAP_FRAC:+-e BRIDGE_TAU_CAP_FRAC="$BRIDGE_TAU_CAP_FRAC"} -e BRIDGE_LOCKSTEP="$LOCKSTEP"'''),
     ]),
     "run_mujoco_homing.sh": (".r2s_homing.sh", [

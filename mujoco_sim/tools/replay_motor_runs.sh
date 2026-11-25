@@ -4,7 +4,7 @@
 # at most 8 rigs at once on instances 40..47, >= 20 s between launches. Before EVERY launch: no tools/exam.sh may be running and the
 # clock must be before CUTOFF (the study's exams take this PC's rigs 1..13 when the VM's trials land); otherwise it stops launching.
 # A tag whose dir already holds record.json + rows.csv is skipped (re-runnable). Variants = the VAR table below:
-#   name -> "<delay frames>|<plant_variant.py args, or - for the rig's model>|<tau cap fraction, or ->|<27 encoder offsets or zero>"
+#   name -> "<delay frames>|<plant_variant.py args, or - for the rig's model>|<tau cap fraction, or ->|<27 encoder offsets or zero>[|<gear loss h,k,a or ->[|<flex i:k,..>]]"
 set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTD="$SIM/logs/replay/motor"; mkdir -p "$OUTD"; LOG="$OUTD/driver.log"; CUTOFF="${CUTOFF:-08:15}"
@@ -24,7 +24,7 @@ log() { echo "$(date +%H:%M:%S) $*" | tee -a "$LOG"; }
 free_slot() { for k in "${SLOTS[@]}"; do p="${PID[$k]:-}"; if [[ -z "$p" ]] || ! kill -0 "$p" 2>/dev/null; then echo "$k"; return 0; fi; done; return 1; }
 for V in "$@"; do
   [[ -n "${VAR[$V]:-}" ]] || { log "unknown variant $V"; continue; }
-  IFS='|' read -r DELAY PV CAP ENC <<< "${VAR[$V]}"
+  IFS='|' read -r DELAY PV CAP ENC GEAR FLEX <<< "${VAR[$V]}"
   SCENE=""
   if [[ "$PV" != "-" ]]; then SCENE="$(python3 "$SIM/tools/plant_variant.py" "$V" $PV 2>>"$LOG" | head -1)" || { log "plant_variant failed for $V"; continue; }; fi
   for r in "${RUNS[@]}"; do
@@ -38,7 +38,7 @@ for V in "$@"; do
       sleep 2
     done
     ARGS=(--enc "$ENC" --instance "$K" --tag "$TAG" --delay "$DELAY" --record)
-    [[ -n "$SCENE" ]] && ARGS+=(--scene "$SCENE"); [[ "$CAP" != "-" ]] && ARGS+=(--cap "$CAP"); [[ -n "$WALK" ]] && ARGS+=(--walk "$WALK")
+    [[ -n "$SCENE" ]] && ARGS+=(--scene "$SCENE"); [[ "$CAP" != "-" ]] && ARGS+=(--cap "$CAP"); [[ -n "$WALK" ]] && ARGS+=(--walk "$WALK"); [[ -n "${GEAR:-}" && "$GEAR" != "-" ]] && ARGS+=(--gear "$GEAR"); [[ -n "${FLEX:-}" ]] && ARGS+=(--flex "$FLEX")
     bash "$SIM/tools/replay_run.sh" "$HOME/robot_recordings/tabs_$STAMP/replay_plan.json" "${ARGS[@]}" > "$OUTD/launch_$TAG.log" 2>&1 &
     PID[$K]=$!; LAST=$(date +%s)
     log "launch $TAG on instance $K (pid ${PID[$K]}): ${ARGS[*]:4}"
