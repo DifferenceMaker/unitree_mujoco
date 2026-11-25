@@ -813,7 +813,7 @@ def selftest_cmd(args):
     w0 = time.time()
     nh = nh_of(args.hmax)
     Wt = _W["train"]
-    (Ysyn, Ssyn, _, pen_syn, _), (Ystock, _, _, _, _) = pool.map(_eval, [("train", PLANTED, None, nh), ("train", STOCK, None, nh)])
+    (Ysyn, Ssyn, _, pen_syn, _), (Ystock, _, _, _, _) = pool.map(_eval, [("train", PLANTED, None, None), ("train", STOCK, None, None)])
     fout = os.path.join(OUT, f"selftest_{WTAG}.json")
     out = json.load(open(fout)) if os.path.exists(fout) else {}
     out.update({"planted": PLANTED, "hmax": args.hmax, "synthetic_fell_windows": int((Ssyn[:, :nh] != 0).any(axis=1).sum())})
@@ -825,7 +825,7 @@ def selftest_cmd(args):
             ref = ref + np.random.default_rng(SEED + 1).normal(0.0, 0.5, ref.shape) * s_rob[None]
         scale = rms_scale(Ystock, ref)
         if mode == "clean" and not args.no_gn:
-            G = gn_hessian(pool, "train", PLANTED, ref, scale, nh)
+            G = gn_hessian(pool, "train", PLANTED, ref, scale, len(HZN))       # the design's information at ALL six horizons
             I = identifiability(G, PLANTED)
             out["gn_planted"] = {"ident": I, "H": G["H"].tolist(), "J0": G["J0"], "ok_frac": G["ok_frac"]}
             print_ident(I, "self-test: GN identifiability at the PLANTED point, clean synthetic data")
@@ -917,10 +917,9 @@ def profile_cmd(args):
     lam, V = np.linalg.eigh(np.asarray(G["H"]))
     for j in range(args.neig):
         for s in (-0.5, -0.25, 0.25, 0.5):
-            u = np.array([to_unit(k, best[k]) for k in PNAMES]) + s * V[:, j]
-            if np.all((u >= 0) & (u <= 1)):
-                tasks.append(("train", {k: from_unit(k, float(u[i])) for i, k in enumerate(PNAMES)}, None, nh))
-                keys.append((f"eig{j}", s))
+            u = np.clip(np.array([to_unit(k, best[k]) for k in PNAMES]) + s * V[:, j], 0.0, 1.0)   # clipped into the box
+            tasks.append(("train", {k: from_unit(k, float(u[i])) for i, k in enumerate(PNAMES)}, None, nh))
+            keys.append((f"eig{j}", s))
     J0 = objective(pool.apply(_eval, (("train", best, None, nh),))[0], ref, scale, nh=nh)
     out = {}
     for (k, x), (Y, *_r) in zip(keys, pool.imap(_eval, tasks)):
@@ -955,6 +954,53 @@ def profile_cmd(args):
         if f"eig{j}" in out:
             print(f"  eigen-direction {j} (lambda {lam[j]:.3g}): " + " ".join(f"{s:+.2f}:{v - J0:+.4f}" for s, v in out[f'eig{j}']))
     print(f"[profile] {time.time() - w0:.0f} s wall")
+    pool.close()
+
+
+def polish_cmd(args):
+    """Levenberg-Marquardt polish of a fit's best (added 23:45, AFTER the round-2 pre-registration, when the 35-generation self-test
+    showed CMA-ES not converged in 30-D): per iteration the GN Hessian H and gradient g at the current best (unit coordinates), the
+    steps u - (H + mu diag(H) + ridge)^-1 g for mu in 0.01 / 0.1 / 1 / 10, clipped into the box; the lowest-J step is taken if it
+    lowers J, else stop. -> fit_<tag>P.json (same format, best = the polished vector)"""
+    pool = make_pool(args.workers, ("train",))
+    w0 = time.time()
+    F = json.load(open(os.path.join(OUT, f"fit_{args.tag}.json")))
+    p = {**STOCK, **F["best"]["params"]}
+    scale = np.array(F["scale"])
+    nh = nh_of(F.get("hmax", HZN[-1]))
+    ref = _W[args.set]["ref"] if args.set == "train" else None
+    if args.set != "train":
+        raise SystemExit("polish runs on the training windows only")
+    n = len(PNAMES)
+    hist = []
+    J = None
+    for it in range(args.iters):
+        G = gn_hessian(pool, "train", p, ref, scale, nh)
+        J = G["J0"]
+        u0 = np.array([to_unit(k, p[k]) for k in PNAMES])
+        Hm, g = np.asarray(G["H"]), np.asarray(G["grad"])
+        cands = []
+        for mu in (0.01, 0.1, 1.0, 10.0):
+            A = Hm + mu * np.diag(np.diag(Hm)) + RIDGE * np.eye(n)
+            u = np.clip(u0 - np.linalg.solve(A, g), 0.0, 1.0)
+            cands.append({k: from_unit(k, float(u[i])) for i, k in enumerate(PNAMES)})
+        Js = [objective(r[0], ref, scale, nh=nh) for r in pool.map(_eval, [("train", c, None, nh) for c in cands])]
+        k = int(np.argmin(Js))
+        hist.append({"iter": it, "J_start": J, "J_steps": Js, "mu_taken": (0.01, 0.1, 1.0, 10.0)[k] if Js[k] < J else None,
+                     "step_frac": float(np.abs(np.array([to_unit(q, cands[k][q]) for q in PNAMES]) - u0).max())})
+        print(f"{time.strftime('%H:%M:%S')} [polish {args.tag}] iter {it}: J {J:.4f} -> steps " + " ".join(f"{x:.4f}" for x in Js)
+              + f" (max step {hist[-1]['step_frac']:.3f} of range), {time.time() - w0:.0f} s", flush=True)
+        if Js[k] >= J:
+            break
+        p, J = cands[k], Js[k]
+    res = {**{k: v for k, v in F.items() if k not in ("trials", "best", "spread", "top_n", "top_J_max", "cma_sigma_frac")},
+           "tag": args.tag + "P", "from": args.tag, "J_cma": F["best"]["J"], "polish": hist, "best": {"n": "polish", "J": J, "params": p},
+           "wall_s_polish": time.time() - w0}
+    json.dump(res, open(os.path.join(OUT, f"fit_{args.tag}P.json"), "w"), indent=1)
+    print(f"## polish {args.tag}: J {F['best']['J']:.4f} (CMA best) -> {J:.4f}, {time.time() - w0:.0f} s")
+    for k in PNAMES:
+        u = to_unit(k, p[k])
+        print(f"  {k:12s} {F['best']['params'][k]:+.4g} -> {p[k]:+.4g}{'  AT BOUND' if min(u, 1 - u) < 0.02 else ''}")
     pool.close()
 
 
@@ -1296,6 +1342,9 @@ def main():
     a.add_argument("--tag", default="v2A"); a.add_argument("--neig", type=int, default=4); a.add_argument("--workers", type=int, default=14)
     a = sp.add_parser("evaluate")
     a.add_argument("--tag", default="v2A"); a.add_argument("--workers", type=int, default=14)
+    a = sp.add_parser("polish")
+    a.add_argument("--tag", default="v2A"); a.add_argument("--iters", type=int, default=3); a.add_argument("--workers", type=int, default=14)
+    a.add_argument("--set", default="train")
     a = sp.add_parser("stock")
     a.add_argument("--workers", type=int, default=2)
     a = sp.add_parser("variant")
@@ -1306,7 +1355,7 @@ def main():
     a.add_argument("--tag", default="robot"); a.add_argument("--runs", default="1125b,uni,1125a"); a.add_argument("--variants", default="stock,fit")
     args = ap.parse_args()
     {"replays": replays_cmd, "windows": windows_cmd, "selftest": selftest_cmd, "fit": fit_cmd, "profile": profile_cmd, "evaluate": evaluate_cmd,
-     "variant": variant_cmd, "score": score_cmd, "stock": stock_cmd}[args.cmd](args)
+     "variant": variant_cmd, "score": score_cmd, "stock": stock_cmd, "polish": polish_cmd}[args.cmd](args)
 
 
 if __name__ == "__main__":
