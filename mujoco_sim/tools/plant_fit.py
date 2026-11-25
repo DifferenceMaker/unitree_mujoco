@@ -560,6 +560,11 @@ def to_unit(k, v):
     return (math.log(v / lo) / math.log(hi / lo)) if lg else (v - lo) / (hi - lo)
 
 
+def from_unit(k, u):
+    lo, hi, lg = next((p[1], p[2], p[4]) for p in PARAMS if p[0] == k)
+    return lo * (hi / lo) ** u if lg else lo + u * (hi - lo)
+
+
 def selftest_cmd(args):
     """planted parameters -> a synthetic 'robot' (the open-loop sim itself, same windows, same commands) -> the same fit"""
     pool = make_pool(args.workers)
@@ -640,19 +645,37 @@ def profile_cmd(args):
     for i, (k, lo, hi, st, lg, *_r) in enumerate(PARAMS):
         if k in F["fixed"]:
             continue
-        xs = np.geomspace(lo, hi, args.npts) if lg else np.linspace(lo, hi, args.npts)
-        for x in xs:
+        xs = list(np.geomspace(lo, hi, args.npts) if lg else np.linspace(lo, hi, args.npts))
+        ub = to_unit(k, best[k])
+        for du in (-0.25, -0.10, 0.10, 0.25):                         # the registered +-10 % / +-25 % of the range around the best
+            xs.append(from_unit(k, min(1.0, max(0.0, ub + du))))
+        for x in sorted(set(float(v) for v in xs)):
             tasks.append(("train", {**best, k: float(x)}, None))
             keys.append((k, float(x)))
     out = {}
     for (k, x), (Y, pen, _) in zip(keys, pool.imap(_eval, tasks)):
         out.setdefault(k, []).append((x, objective(Y, ref, scale)))
     J0 = F["best"]["J"]
-    res = {"tag": args.tag, "J_best": J0, "profiles": out}
-    json.dump(res, open(os.path.join(OUT, f"profile_{args.tag}.json"), "w"), indent=1)
-    print(f"## 1-D profiles through the best ({args.tag}, J {J0:.4f}): J at {args.npts} points over each parameter's range")
+    rise = {}
     for k, v in out.items():
-        print(f"  {k:12s} " + " ".join(f"{x:+.3g}:{j:.4f}" for x, j in v) + f" | max - min {max(j for _, j in v) - min(j for _, j in v):.4f}")
+        ub = to_unit(k, best[k])
+        side = {}
+        for sgn in (-1, 1):
+            edge = min(1.0, max(0.0, ub + sgn * 0.25))
+            if abs(edge - ub) < 1e-9:
+                side[sgn] = None                                       # at the bound on this side
+                continue
+            jj = [j for x, j in v if abs(to_unit(k, x) - edge) < 1e-6]
+            side[sgn] = (jj[0] - J0) if jj else None
+        rise[k] = {"minus": side[-1], "plus": side[1], "determined": all(r is None or r >= 0.01 for r in side.values())
+                   and any(r is not None for r in side.values())}
+    res = {"tag": args.tag, "J_best": J0, "profiles": out, "rise_at_25pct": rise}
+    json.dump(res, open(os.path.join(OUT, f"profile_{args.tag}.json"), "w"), indent=1)
+    print(f"## 1-D profiles through the best ({args.tag}, J {J0:.4f}): J over each parameter's range (+ the best +-10 / 25 % of range)")
+    for k, v in out.items():
+        r = rise[k]
+        print(f"  {k:12s} " + " ".join(f"{x:+.3g}:{j:.4f}" for x, j in v) + f" | rise at -25 % {r['minus']} +25 % {r['plus']} -> "
+              f"{'determined' if r['determined'] else 'FLAT'}")
     pool.close()
 
 
@@ -825,6 +848,7 @@ def score_cmd(args):
                   f"{'P' if c['no_new_falls']['pass'] else 'F'} | {'PASS' if s['PASS'] else 'FAIL'} |")
 
 
+GEOM = ("com_x", "com_y", "enc_pitch_d", "enc_hroll_d")
 SLOTS = (44, 45, 46, 47)         # replay instances (40..47 are the replay range; 40..42 have stale state recorders on their DDS domains)
 GAP_S = 20.0
 
@@ -854,8 +878,16 @@ def replays_cmd(args):
             if v == "stock":
                 extra = ["--cap", f"{cap:g}", "--gear", "0,0,0"]
             else:
-                pv, rr = closed_loop_args(p, vtag, cap)
-                scene = subprocess.run([sys.executable, os.path.join(HERE, "plant_variant.py"), vtag] + pv, capture_output=True, text=True,
+                # POST HOC split (2026-11-25 17:40, after the registered closed-loop verdict): fitmot = the fitted motor / contact part
+                # with the geometry (torso CoM, encoder offsets) at stock; fitgeo = only the fitted geometry
+                q = dict(p)
+                if v == "fitmot":
+                    q.update({k: STOCK[k] for k in GEOM})
+                elif v == "fitgeo":
+                    q = {**STOCK, **{k: p[k] for k in GEOM}}
+                vt = vtag + {"fit": "", "fitmot": "mot", "fitgeo": "geo"}[v]
+                pv, rr = closed_loop_args(q, vt, cap)
+                scene = subprocess.run([sys.executable, os.path.join(HERE, "plant_variant.py"), vt] + pv, capture_output=True, text=True,
                                        check=True).stdout.split()[0]
                 extra = ["--scene", scene] + rr
             jobs.append((tag, ["bash", os.path.join(HERE, "replay_run.sh"), plan] + extra + ["--tag", tag, "--record"]))
