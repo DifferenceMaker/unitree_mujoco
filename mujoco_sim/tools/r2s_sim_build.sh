@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # r2s_sim_build.sh -- build the real2sim COPY of the sim: unitree_mujoco/simulate_r2s/build/unitree_mujoco (2026-11-25).
-# A copy of simulate/src with ONE addition, a load-dependent gear loss after the PD (env SIM_GEAR_LOSS="hips,knees,ankles", fractions):
+# A copy of simulate/src with ONE addition, a load-dependent gear loss after the PD (env SIM_GEAR_LOSS="hips,knees,ankles", fractions;
+# 6 values = per side, left then right, 2026-11-25 evening for tools/plant_fit.py):
 #     tau_link = tau - mu |tau| tanh(dq / 0.05)        the gear takes a share mu of the torque it transmits, against the motion
 #   Worked: mu 0.2, a stance hip carrying 80 Nm while moving -> 16 Nm lost; the same hip swinging at 10 Nm -> 2 Nm.
 # and a SECOND addition (02:10): roll the encoders do not see, growing with the load (env SIM_FLEX="<motor index>:<rad per Nm>,..."):
@@ -21,10 +22,13 @@ assert s.count(old) == 1, s.count(old)
 new = '''    void pd_from(const typename LowCmd_t::MsgType& msg)
     {
         pd_raw(msg);
-        // r2s copy: load-dependent gear loss, tau_link = tau - mu |tau| tanh(dq / 0.05); SIM_GEAR_LOSS = "hips,knees,ankles"
-        static const std::vector<double> mu = [] { std::vector<double> v(3, 0.0); const char* e = std::getenv("SIM_GEAR_LOSS");
-                                                   if (e) std::sscanf(e, "%lf,%lf,%lf", &v[0], &v[1], &v[2]); return v; }();
-        static const int grp[12] = {0, 0, 0, 1, 2, 2, 0, 0, 0, 1, 2, 2};
+        // r2s copy: load-dependent gear loss, tau_link = tau - mu |tau| tanh(dq / 0.05); SIM_GEAR_LOSS = "hips,knees,ankles" (both
+        // legs) or "hipsL,kneesL,anklesL,hipsR,kneesR,anklesR" (per side, tools/plant_fit.py's left / right ratio)
+        static const std::vector<double> mu = [] { std::vector<double> v(6, 0.0); const char* e = std::getenv("SIM_GEAR_LOSS");
+                                                   if (e) { int n = std::sscanf(e, "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+                                                            if (n <= 3) { v[3] = v[0]; v[4] = v[1]; v[5] = v[2]; } }
+                                                   return v; }();
+        static const int grp[12] = {0, 0, 0, 1, 2, 2, 3, 3, 3, 4, 5, 5};
         for (int i = 0; i < 12 && i < num_motor_; i++) {
             const double m = mu[grp[i]];
             if (m <= 0) continue;

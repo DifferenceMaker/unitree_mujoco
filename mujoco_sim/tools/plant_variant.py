@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""plant_variant.py <tag> [--fric SPEC] [--damp SPEC] [--effort SPEC] -- a PLANT VARIANT of the H1-2 rig model for real2sim replays (2026-11-25).
+"""plant_variant.py <tag> [--fric SPEC] [--damp SPEC] [--effort SPEC] [--armature-scale SPEC] [--torso-com DX,DY] [--foot-mu MU]
+[--contact-tc TC] -- a PLANT VARIANT of the H1-2 rig model for real2sim replays (2026-11-25).
 
 Writes two new files next to the rig's own model (never edits it):
     unitree_robots/h1_2/h1_2_comx06_armature_hand790_r2s_<tag>.xml      the body, with per-joint frictionloss / damping / effort range
@@ -11,6 +12,12 @@ torso), a side-specific name (left_hip_roll), or a shorthand: hips (yaw, pitch, 
     --fric hips=6,knee=3,ankles=1.5     Coulomb friction (MuJoCo frictionloss, Nm): a constant torque against the joint's motion
     --damp hip_roll=5                   viscous damping (Nm s/rad), REPLACES the model's 1
     --effort hip_roll=120               actuatorfrcrange +-value (Nm)
+    --armature-scale legs=1.3           the joint's MJCF armature (rotor inertia) MULTIPLIED by the value
+(the four below were added for tools/plant_fit.py's fitted plant, 2026-11-25 evening)
+    --torso-com 0.01,-0.005             torso_link centre of mass moved by dx, dy (m; + = forward, left), mass and inertia unchanged
+    --foot-mu 0.7                       foot-floor sliding friction: friction="mu 0.005 0.0001" on the floor AND both foot collision geoms
+                                        (MuJoCo takes the larger of the two geoms' values, so both are set)
+    --contact-tc 0.012                  foot-floor contact softness: solref="tc 1" on the floor and both foot collision geoms (stock 0.02)
 MuJoCo's friction model at a joint:  tau_f = -F sign(dq) (as a constraint, so it also holds a resting joint up to F)  - b dq.
 Worked: F 6 Nm, b 1 Nm s/rad, a hip swinging at 2 rad/s -> 6 + 2 = 8 Nm against the motion; the model's own value is 0.2 + 2 = 2.2 Nm.
 """
@@ -40,16 +47,23 @@ def parse(spec):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tag"); ap.add_argument("--fric", default=""); ap.add_argument("--damp", default=""); ap.add_argument("--effort", default="")
+    ap.add_argument("--armature-scale", default=""); ap.add_argument("--torso-com", default=""); ap.add_argument("--foot-mu", type=float, default=None)
+    ap.add_argument("--contact-tc", type=float, default=None)
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9]+", a.tag): sys.exit("tag: letters and digits only")
-    edits = {"frictionloss": parse(a.fric), "damping": parse(a.damp), "actuatorfrcrange": parse(a.effort)}
+    edits = {"frictionloss": parse(a.fric), "damping": parse(a.damp), "actuatorfrcrange": parse(a.effort), "armature": parse(a.armature_scale)}
     body = open(os.path.join(H, BODY)).read()
     hit = set()
     def joint(m):
         line, name = m.group(0), m.group(1)
         for attr, table in edits.items():
             if name not in table: continue
-            val = f"{table[name]:g}" if attr != "actuatorfrcrange" else f"-{table[name]:g} {table[name]:g}"
+            if attr == "armature":                                       # a SCALE of the joint's own armature
+                old = re.search(r' armature="([^"]*)"', line)
+                if not old: sys.exit(f"{name}: no armature attribute to scale")
+                val = f"{float(old.group(1)) * table[name]:.9g}"
+            else:
+                val = f"{table[name]:g}" if attr != "actuatorfrcrange" else f"-{table[name]:g} {table[name]:g}"
             line = re.sub(rf' {attr}="[^"]*"', "", line)                 # drop an existing value, then add ours before the tag closes
             line = line[:-2] + f' {attr}="{val}"/>'
             hit.add((name, attr))
@@ -57,16 +71,36 @@ def main():
     body = re.sub(r'<joint name="([a-z_]+_joint)"[^>]*/>', joint, body)
     want = {(n, attr) for attr, table in edits.items() for n in table}
     if want - hit: sys.exit(f"not found in {BODY}: {sorted(want - hit)}")
+    if a.torso_com:
+        dx, dy = (float(v) for v in a.torso_com.split(","))
+        pat = r'(<body name="torso_link">\s*<inertial pos=")([^"]*)(")'
+        m = re.search(pat, body)
+        if not m or len(re.findall(pat, body)) != 1: sys.exit("torso_link inertial not found exactly once")
+        x, y, z = (float(v) for v in m.group(2).split())
+        body = body[:m.start(2)] + f"{x + dx:.9g} {y + dy:.9g} {z:.9g}" + body[m.end(2):]
+    foot = r'<geom type="mesh" rgba="0.1 0.1 0.1 1" mesh="(left|right)_ankle_roll_link"/>'
+    if a.foot_mu is not None or a.contact_tc is not None:
+        if len(re.findall(foot, body)) != 2: sys.exit("the two foot collision geoms not found")
+        extra = (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + (f' solref="{a.contact_tc:g} 1"' if a.contact_tc is not None else "")
+        body = re.sub(foot, lambda m: m.group(0)[:-2] + extra + "/>", body)
     body = body.replace('<mujoco model="', f'<mujoco model="r2s {a.tag} ', 1)
     bname = BODY.replace(".xml", f"_r2s_{a.tag}.xml"); sname = SCENE.replace("_desk.xml", f"_r2s_{a.tag}_desk.xml")
     scene = open(os.path.join(H, SCENE)).read()
     if scene.count(f'<include file="{BODY}"') != 1: sys.exit("scene include not found")
     scene = scene.replace(f'<include file="{BODY}"', f'<include file="{bname}"')
+    if a.foot_mu is not None or a.contact_tc is not None:
+        fl = '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane" solref="0.02 1" />'
+        if scene.count(fl) != 1: sys.exit("floor geom not found")
+        scene = scene.replace(fl, '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane"'
+                              + (f' solref="{a.contact_tc:g} 1"' if a.contact_tc is not None else ' solref="0.02 1"')
+                              + (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + " />")
     for name, text in ((bname, body), (sname, scene)):
         tmp = os.path.join(H, name + f".{os.getpid()}.tmp")
         open(tmp, "w").write(text); os.replace(tmp, os.path.join(H, name))    # atomic: parallel replays may ask for the same variant
     print(sname)
-    print(f"# {a.tag}: " + "; ".join(f"{attr} " + ", ".join(f"{n[:-6]}={v:g}" for n, v in sorted(t.items())) for attr, t in edits.items() if t), file=sys.stderr)
+    print(f"# {a.tag}: " + "; ".join(f"{attr} " + ", ".join(f"{n[:-6]}={v:g}" for n, v in sorted(t.items())) for attr, t in edits.items() if t)
+          + (f"; torso com +({a.torso_com})" if a.torso_com else "") + (f"; foot mu {a.foot_mu:g}" if a.foot_mu is not None else "")
+          + (f"; contact tc {a.contact_tc:g}" if a.contact_tc is not None else ""), file=sys.stderr)
 
 
 if __name__ == "__main__":
