@@ -6,6 +6,7 @@
 #   --delay = the sim's wire delay in 2 ms frames (rig default 2 = 4 ms; the robot's measured state -> torque loop is ~12 ms = 6),
 #   --cap = the Bridge's TAU CAP fraction (default 0.6; 10 = off), --gear = load-dependent gear loss, fractions for hips,knees,ankles
 #   (tau_link = tau - mu |tau| tanh(dq / 0.05); runs the sim COPY built by tools/r2s_sim_build.sh, not the exam's binary),
+#   --stiction = load-dependent dry friction in the gears, fractions like --gear (frictionloss = F0 + s |tau|: it also holds a joint at rest),
 #   --flex = roll the encoders do not see, growing with the load: "<motor index>:<rad per Nm>,..." (reported q = true q + k tau; same copy). Any of them (or --r2s alone) runs the rig through a PATCHED COPY of
 #   the launchers (.r2s_homing.sh / .r2s_loco_switch.sh, rebuilt from the originals on every call): the copy hands the scene to the sim
 #   with -s and never writes simulate/config.yaml, so a variant can not leak into an exam rig launching at the same time; the exam's
@@ -24,10 +25,10 @@ set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; ASPIRED_W="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}"
 PLAN="${1:-}"; [[ -f "$PLAN" ]] || { sed -n '2,13p' "$0"; exit 1; }; shift
-ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0; SCENE=""; DELAY=""; CAP=""; GEAR=""; FLEX=""; R2S=0
+ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0; SCENE=""; DELAY=""; CAP=""; GEAR=""; FLEX=""; STIC=""; R2S=0
 while [[ $# -gt 0 ]]; do case "$1" in --enc) ENC="$2"; shift 2;; --walk) WALK="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
   --start) START="$2"; shift 2;; --record) RECORD=1; shift;; --scene) SCENE="$2"; R2S=1; shift 2;; --delay) DELAY="$2"; R2S=1; shift 2;;
-  --cap) CAP="$2"; R2S=1; shift 2;; --gear) GEAR="$2"; R2S=1; shift 2;; --flex) FLEX="$2"; R2S=1; shift 2;; --r2s) R2S=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
+  --cap) CAP="$2"; R2S=1; shift 2;; --gear) GEAR="$2"; R2S=1; shift 2;; --flex) FLEX="$2"; R2S=1; shift 2;; --stiction) STIC="$2"; R2S=1; shift 2;; --r2s) R2S=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
 rd() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$PLAN" "$1"; }
 WALK="${WALK:-$(rd walk)}"; BAL="$(rd balance)"; SPEC="$(rd spec)"; DUR="$(rd duration)"
 for p in "$WALK" "$BAL"; do [[ -f "$ASPIRED_W/MovementModule/policy/$p/policy.onnx" ]] || { echo "FATAL: policy '$p' is not vendored in $ASPIRED_W/MovementModule/policy (use --walk NAME)"; exit 2; }; done
@@ -45,8 +46,8 @@ if [[ $R2S -eq 1 ]]; then
   python3 "$SIM/tools/r2s_launcher.py" || exit 2
   LAUNCH=".r2s_homing.sh"
   [[ -n "$SCENE" ]] && PLANT_ENV+=(LOCOSW_SCENE="$SCENE"); [[ -n "$DELAY" ]] && PLANT_ENV+=(SIM_LOCKSTEP_ACT_DELAY_FRAMES="$DELAY"); [[ -n "$CAP" ]] && PLANT_ENV+=(BRIDGE_TAU_CAP_FRAC="$CAP")
-  if [[ -n "$GEAR$FLEX" ]]; then B="$SIM/../simulate_r2s/build/unitree_mujoco"; [[ -x "$B" ]] || { echo "FATAL: $B missing (tools/r2s_sim_build.sh)"; exit 2; }; PLANT_ENV+=(R2S_MJ_BIN="$B"); [[ -n "$GEAR" ]] && PLANT_ENV+=(SIM_GEAR_LOSS="$GEAR"); [[ -n "$FLEX" ]] && PLANT_ENV+=(SIM_FLEX="$FLEX"); fi
-  echo "scene=${SCENE:-rig default} delay_frames=${DELAY:-2} tau_cap_frac=${CAP:-0.6} gear_loss=${GEAR:-none} flex=${FLEX:-none}" > "$OUT/plant.txt"
+  if [[ -n "$GEAR$FLEX$STIC" ]]; then B="$SIM/../simulate_r2s/build/unitree_mujoco"; [[ -x "$B" ]] || { echo "FATAL: $B missing (tools/r2s_sim_build.sh)"; exit 2; }; PLANT_ENV+=(R2S_MJ_BIN="$B"); [[ -n "$GEAR" ]] && PLANT_ENV+=(SIM_GEAR_LOSS="$GEAR"); [[ -n "$FLEX" ]] && PLANT_ENV+=(SIM_FLEX="$FLEX"); [[ -n "$STIC" ]] && PLANT_ENV+=(SIM_GEAR_STICTION="$STIC"); fi
+  echo "scene=${SCENE:-rig default} delay_frames=${DELAY:-2} tau_cap_frac=${CAP:-0.6} gear_loss=${GEAR:-none} flex=${FLEX:-none} stiction=${STIC:-none}" > "$OUT/plant.txt"
   echo ">>> PLANT VARIANT ACTIVE: $(cat "$OUT/plant.txt") (patched launcher copy, config.yaml untouched)"
 fi
 SFX="_$K"; JL="$SIM/logs/staircase$SFX.jsonl"; L="$SIM/logs/stack_locosw_latest$SFX.log"; FIFO="$SIM/logs/.sim_stdin$SFX"

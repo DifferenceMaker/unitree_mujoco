@@ -34,6 +34,20 @@ new = '''    void pd_from(const typename LowCmd_t::MsgType& msg)
             if (m <= 0) continue;
             mj_data_->ctrl[i] -= m * std::fabs(mj_data_->ctrl[i]) * std::tanh(mj_data_->sensordata[i + num_motor_] / 0.05);
         }
+        // r2s copy (2026-11-26): load-dependent STICTION -- the gear's dry friction grows with the torque it carries:
+        //     frictionloss_i = F0_i + s |tau_i|        (MuJoCo's own friction constraint: it also HOLDS a joint at rest, which the
+        // tanh loss above cannot -- that one vanishes at dq = 0). SIM_GEAR_STICTION = fractions like SIM_GEAR_LOSS (3 or 6 values).
+        static const std::vector<double> st = [] { std::vector<double> v(6, 0.0); const char* e = std::getenv("SIM_GEAR_STICTION");
+                                                   if (e) { int n = std::sscanf(e, "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+                                                            if (n <= 3) { v[3] = v[0]; v[4] = v[1]; v[5] = v[2]; } }
+                                                   return v; }();
+        static std::vector<double> fl0;
+        if (fl0.empty()) for (int i = 0; i < 12; i++) fl0.push_back(mj_model_->dof_frictionloss[6 + i]);
+        for (int i = 0; i < 12 && i < num_motor_; i++) {
+            const double s_ = st[grp[i]];
+            if (s_ <= 0) continue;
+            mj_model_->dof_frictionloss[6 + i] = fl0[i] + s_ * std::fabs(mj_data_->ctrl[i]);
+        }
         // r2s copy: load-dependent UNSEEN roll, reported q = true q + k tau (SIM_FLEX = "idx:rad_per_Nm,...")
         if (!flex_init_) {
             flex_init_ = true;
