@@ -74,7 +74,7 @@ V1MOT = {**STOCK, "fric_hip": 2.575, "fric_knee": 0.065, "fric_ankle": 0.034, "l
          "arm_scale": 1.132, "delay_ms": 6.46, "foot_mu": 1.187, "contact_tc": 0.00559}
 SPACE = {"fric_hip": (0.0, 8.0), "loss_hip": (0.0, 0.3), "loss_ka": (0.0, 0.3), "delay_ms": (3.0, 13.0), "com_x": (-0.03, 0.03), "com_y": (-0.03, 0.03),
          "imu_roll": (-0.035, 0.035), "imu_pitch": (-0.035, 0.035), "flex_ap": (0.0, 0.004), "flex_ar": (0.0, 0.008), "flex_hr": (0.0, 0.002), "stic_hip": (0.0, 0.4), "stic_ka": (0.0, 0.4),
-         "contact_tc": (0.004, 0.016), "fric_knee": (0.0, 4.0), "fric_ankle": (0.0, 3.0),
+         "contact_tc": (0.004, 0.016), "fric_knee": (0.0, 4.0), "fric_ankle": (0.0, 3.0), "damp_scale": (0.0, 1.5),
          **{k: ((-0.10, 0.10) if "_ap_" in k else (-0.06, 0.06)) for k in ENC}}
 
 SCALE = {"tilt": 0.5, "sway": 0.3, "drift": 0.03, "yawrate": 2.0, "posture": 0.02, "stops": 1.5, "rock": 1.5, "trace": 1.0, "rate": 0.6, "lift": 1.0}
