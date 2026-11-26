@@ -95,7 +95,7 @@ SPACE = {"fric_hip": (0.0, 8.0), "loss_hip": (0.0, 0.3), "loss_ka": (0.0, 0.3), 
          "imu_roll": (-0.035, 0.035), "imu_pitch": (-0.035, 0.035), "flex_ap": (0.0, 0.004), "flex_ar": (0.0, 0.008), "flex_hr": (0.0, 0.002), "stic_hip": (0.0, 0.4), "stic_ka": (0.0, 0.4),
          "contact_tc": (0.004, 0.016), "fric_knee": (0.0, 4.0), "fric_ankle": (0.0, 3.0), "damp_scale": (0.0, 1.5),
          "fric_hy": (0.0, 8.0), "fric_hp": (0.0, 8.0), "fric_hr": (0.0, 8.0), "play_ap": (0.0, 0.03), "play_ar": (0.0, 0.03), "play_hr": (0.0, 0.03),
-         "gain_hip": (0.8, 1.2), "gain_knee": (0.8, 1.2), "gain_ankle": (0.8, 1.2), "mass_leg": (0.85, 1.15), "mass_torso": (0.9, 1.1),
+         "gain_hip": (0.8, 1.4), "gain_knee": (0.8, 1.4), "gain_ankle": (0.8, 1.4), "mass_leg": (0.85, 1.15), "mass_torso": (0.9, 1.1),
          **{k: ((-0.10, 0.10) if "_ap_" in k else (-0.06, 0.06)) for k in ENC}}
 
 SCALE = {"tilt": 0.5, "sway": 0.3, "drift": 0.03, "yawrate": 2.0, "posture": 0.02, "stops": 1.5, "rock": 1.5, "trace": 1.0, "rate": 0.6, "lift": 1.0, "rest": 0.5}
