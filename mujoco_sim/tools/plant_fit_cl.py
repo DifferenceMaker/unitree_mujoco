@@ -64,6 +64,10 @@ RUNS = {
     # 2026-11-26: the operator's stop-set runs (fresh test data; the robot walked into the safety rope at the end of some blocks)
     "1126a": ("2026-11-26_114702_balance_lm7t_t58w_surg", ""), "1126b": ("2026-11-26_115957_balance_lm7t_t58w_surg", ""),
 }
+# windows (s on the replay clock) where something outside the robot acted on it, so no sim can match: (start, end) per run.
+# 1126a (operator 2026-11-26: "the rope helped there ... take those out"): the safety rope at the end of three sideways blocks --
+# left 0.2 slows from 0.21 to 0.09 m/s at 68.2 s; left 0.1 and right 0.1 slow down and then stand still without one foot lift.
+EXCL = {"1126a": [(68.2, 71.40), (144.0, 153.66), (164.0, 171.52)]}
 LEG = ["hy", "hp", "hr", "kn", "ap", "ar"]
 ENC = [f"enc_{j}_{s}" for s in "lr" for j in LEG]                       # SDK motor order 0..11
 
@@ -142,9 +146,11 @@ def feet_z(Q):
     return z - z.min(axis=1, keepdims=True)
 
 
-def features(t, Q, imu, Qfk, segs, t_end):
+def features(t, Q, imu, Qfk, segs, t_end, excl=()):
     """t[n] replay clock (0 = the policy switch), Q[n, 34] pelvis xyz + quat + the REPORTED joints, imu[n, 4] the REPORTED IMU quat,
-    Qfk = the qpos the feet's FK uses (robot: the same; sim: the true one) -> {key: value}, key = group|block|phase|name"""
+    Qfk = the qpos the feet's FK uses (robot: the same; sim: the true one) -> {key: value}, key = group|block|phase|name.
+    excl = [(start, end)] (EXCL): a moving block is cut at the window's start (its statistics end there, its stop is not scored) and
+    the trace skips the window's seconds -- for the robot AND the sim, so both sides keep the same keys."""
     import bag_read as br
     import replay_align as ra
     import replay_fitted as rf
@@ -161,9 +167,10 @@ def features(t, Q, imu, Qfk, segs, t_end):
             break
         still = p in ("balance", "stand")
         a = b0 if p == "balance" else (b0 + 2.5 if still else b0 + 0.5)
-        if b1 - a < (1.5 if still else 1.0):
+        be = b1 if still else min([xa for xa, _ in excl if b0 < xa < b1] or [b1])      # a moving block ends where an excluded window starts
+        if be - a < (1.5 if still else 1.0):
             continue
-        k = (t >= a) & (t < b1)
+        k = (t >= a) & (t < be)
         if k.sum() < 25:
             continue
         F[f"tilt|{i}|{p}|roll"], F[f"tilt|{i}|{p}|pitch"] = float(roll[k].mean()), float(pitch[k].mean())
@@ -174,13 +181,15 @@ def features(t, Q, imu, Qfk, segs, t_end):
             for j in range(12):
                 F[f"posture|{i}|{p}|q{j}"] = float(Q[k, 7 + j].mean())
             continue
-        dr = rf.body_drift(t, x, y, psi, a, b1)
+        dr = rf.body_drift(t, x, y, psi, a, be)
         if dr is not None:
             F[f"drift|{i}|{p}|fwd"], F[f"drift|{i}|{p}|left"] = dr
-            F[f"yawrate|{i}|{p}|wz"] = float(np.degrees(np.interp(b1, t, psi) - np.interp(a, t, psi)) / (b1 - a))
+            F[f"yawrate|{i}|{p}|wz"] = float(np.degrees(np.interp(be, t, psi) - np.interp(a, t, psi)) / (be - a))
         # the gait itself (2026-11-26: a vector that matched the lean while the sim stopped stepping scored well without these)
-        F[f"rate|{i}|{p}|steps"] = float(sum(np.sum(np.diff(up[k, f].astype(int)) == 1) for f in range(2)) / (b1 - a))    # steps per second
+        F[f"rate|{i}|{p}|steps"] = float(sum(np.sum(np.diff(up[k, f].astype(int)) == 1) for f in range(2)) / (be - a))    # steps per second
         F[f"lift|{i}|{p}|p90"] = float(100.0 * np.percentile(z[k].max(axis=1), 90))                                        # foot lift, cm
+        if be < b1:
+            continue                                                     # the block ended in an excluded window: its stop is not the robot's own
         nxt = min([m[1] for m in moving if m[1] >= b1 - 1e-9] or [np.inf])
         s1 = min(b1 + 4.0, nxt, t_end)
         ks = (t >= b1) & (t < s1)
@@ -194,7 +203,7 @@ def features(t, Q, imu, Qfk, segs, t_end):
         F["rest|0|run|roll_sd"], F["rest|0|run|pitch_sd"] = (float(v) for v in np.std(np.array(rest), axis=0))
     for s in range(1, int(math.floor(t_end)) + 1):
         k = (t > s - 1.0) & (t <= s)
-        if k.sum() >= 10:
+        if k.sum() >= 10 and not any(xa < s and xb > s - 1.0 for xa, xb in excl):
             ph = ra.cmd_at(segs, s - 0.5)[3]
             F[f"trace|{s}|{'stand' if ph in ('stand', 'balance') else 'move'}|roll"] = float(roll[k].mean())
             F[f"trace|{s}|{'stand' if ph in ('stand', 'balance') else 'move'}|pitch"] = float(pitch[k].mean())
@@ -217,13 +226,13 @@ def robot_features(run, force=False):
     fall = t[(t > 0) & ((np.abs(roll) > 15.0) | (np.abs(pitch) > 15.0))]
     t_end = float(min(t_cmd_end + 4.0, R["plan"]["duration"], t[-1] - 0.1, (fall[0] - 1.0) if len(fall) else np.inf))
     out = {"run": run, "stamp": RUNS[run][0], "walk": R["plan"]["walk"], "t_end": t_end, "t_fall": float(fall[0]) if len(fall) else None,
-           "cap": cap_of(run), "F": features(t, Q, imu, Q, segs, t_end)}
+           "cap": cap_of(run), "F": features(t, Q, imu, Q, segs, t_end, EXCL.get(run, ()))}
     os.makedirs(OUT, exist_ok=True)
     json.dump(out, open(f, "w"))
     return out
 
 
-def sim_features(d, p, t_end):
+def sim_features(d, p, t_end, excl=()):
     """the sim side of a replay dir: the recorded TRUE state -> what the robot would report (encoder offsets, the IMU's mount)"""
     import bag_read as br
     import replay_align as ra
@@ -239,7 +248,7 @@ def sim_features(d, p, t_end):
     down = t[(t > -6.0) & ((np.abs(roll) > 20.0) | (np.abs(pitch) > 20.0) | (Qt[:, 2] < 0.55))]
     t_fall = float(down[0]) if len(down) else None
     te = min(t_end, t[-1] - 0.05, (t_fall - 0.5) if t_fall is not None else np.inf)
-    return features(t, Qr, imu, Qt, rep["plan"]["segments"], te), t_fall, info
+    return features(t, Qr, imu, Qt, rep["plan"]["segments"], te, excl), t_fall, info
 
 
 def distance(Fr, Fs):
@@ -379,7 +388,7 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None):
         Rb = robot_features(run)
         o = {"rc": rc, "wall": time.time() - w0, "instance": k}
         try:
-            Fs, t_fall, info = sim_features(d, p or {}, Rb["t_end"])
+            Fs, t_fall, info = sim_features(d, p or {}, Rb["t_end"], EXCL.get(run, ()))
             o["J"], o["parts"] = distance(Rb["F"], Fs)
             o["_Fs"] = Fs
             o["sim_fall"], o["seq_gaps"] = t_fall, info["seq_gaps"]
