@@ -49,6 +49,8 @@ def main():
     ap.add_argument("tag"); ap.add_argument("--fric", default=""); ap.add_argument("--damp", default=""); ap.add_argument("--effort", default="")
     ap.add_argument("--armature-scale", default=""); ap.add_argument("--torso-com", default=""); ap.add_argument("--foot-mu", type=float, default=None)
     ap.add_argument("--contact-tc", type=float, default=None)
+    ap.add_argument("--contact-dr", type=float, default=1.0, help="foot-floor contact damping ratio (solref's second number; 1 = critically damped, the stock value)")
+    ap.add_argument("--imu-rp", default="", help="R,P rad: the torso IMU's mount rotation, R_reported = R_true Rx(R) Ry(P) (the imu site turned in the torso frame)")
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9]+", a.tag): sys.exit("tag: letters and digits only")
     edits = {"frictionloss": parse(a.fric), "damping": parse(a.damp), "actuatorfrcrange": parse(a.effort), "armature": parse(a.armature_scale)}
@@ -78,10 +80,19 @@ def main():
         if not m or len(re.findall(pat, body)) != 1: sys.exit("torso_link inertial not found exactly once")
         x, y, z = (float(v) for v in m.group(2).split())
         body = body[:m.start(2)] + f"{x + dx:.9g} {y + dy:.9g} {z:.9g}" + body[m.end(2):]
+    if a.imu_rp:
+        # the IMU's mount error: the sim reads quat / gyro / acc in the frame of the site "imu", so turning the site by Rx(r) Ry(p) in the
+        # torso frame makes every IMU reading that of a sensor mounted crooked by that much (the policy then stands "level" on a tilt)
+        import math
+        r, p = (float(v) for v in a.imu_rp.split(","))
+        q = (math.cos(r / 2) * math.cos(p / 2), math.sin(r / 2) * math.cos(p / 2), math.cos(r / 2) * math.sin(p / 2), math.sin(r / 2) * math.sin(p / 2))
+        site = '<site name="imu" size="0.01" pos="-0.04452 -0.01891 0.27756"/>'
+        if body.count(site) != 1: sys.exit("imu site not found exactly once")
+        body = body.replace(site, site[:-2] + ' quat="' + " ".join(f"{v:.9g}" for v in q) + '"/>')
     foot = r'<geom type="mesh" rgba="0.1 0.1 0.1 1" mesh="(left|right)_ankle_roll_link"/>'
     if a.foot_mu is not None or a.contact_tc is not None:
         if len(re.findall(foot, body)) != 2: sys.exit("the two foot collision geoms not found")
-        extra = (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + (f' solref="{a.contact_tc:g} 1"' if a.contact_tc is not None else "")
+        extra = (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + (f' solref="{a.contact_tc:g} {a.contact_dr:g}"' if a.contact_tc is not None else "")
         body = re.sub(foot, lambda m: m.group(0)[:-2] + extra + "/>", body)
     body = body.replace('<mujoco model="', f'<mujoco model="r2s {a.tag} ', 1)
     bname = BODY.replace(".xml", f"_r2s_{a.tag}.xml"); sname = SCENE.replace("_desk.xml", f"_r2s_{a.tag}_desk.xml")
@@ -92,7 +103,7 @@ def main():
         fl = '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane" solref="0.02 1" />'
         if scene.count(fl) != 1: sys.exit("floor geom not found")
         scene = scene.replace(fl, '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane"'
-                              + (f' solref="{a.contact_tc:g} 1"' if a.contact_tc is not None else ' solref="0.02 1"')
+                              + (f' solref="{a.contact_tc:g} {a.contact_dr:g}"' if a.contact_tc is not None else ' solref="0.02 1"')
                               + (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + " />")
     for name, text in ((bname, body), (sname, scene)):
         tmp = os.path.join(H, name + f".{os.getpid()}.tmp")
