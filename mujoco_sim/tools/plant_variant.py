@@ -50,6 +50,7 @@ def main():
     ap.add_argument("--armature-scale", default=""); ap.add_argument("--torso-com", default=""); ap.add_argument("--foot-mu", type=float, default=None)
     ap.add_argument("--contact-tc", type=float, default=None)
     ap.add_argument("--contact-dr", type=float, default=1.0, help="foot-floor contact damping ratio (solref's second number; 1 = critically damped, the stock value)")
+    ap.add_argument("--mass", default="", help="legs=S,torso=S: the mass AND inertia of the 12 leg links / of torso_link multiplied by S (the link keeps its shape)")
     ap.add_argument("--imu-rp", default="", help="R,P rad: the torso IMU's mount rotation, R_reported = R_true Rx(R) Ry(P) (the imu site turned in the torso frame)")
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9]+", a.tag): sys.exit("tag: letters and digits only")
@@ -80,6 +81,16 @@ def main():
         if not m or len(re.findall(pat, body)) != 1: sys.exit("torso_link inertial not found exactly once")
         x, y, z = (float(v) for v in m.group(2).split())
         body = body[:m.start(2)] + f"{x + dx:.9g} {y + dy:.9g} {z:.9g}" + body[m.end(2):]
+    if a.mass:
+        # a mass error of a link group: mass and inertia scale together (the same shape, denser); the centre of mass stays
+        for item in a.mass.split(","):
+            grp, sc = item.split("="); sc = float(sc)
+            names = {"legs": [f"{sd}_{j}_link" for sd in ("left", "right") for j in LEG], "torso": ["torso_link"]}[grp]
+            for nm in names:
+                m = re.search(rf'(<body name="{nm}"[^>]*>\s*<inertial [^>]*?)mass="([^"]*)" (diaginertia|fullinertia)="([^"]*)"', body)
+                if not m: sys.exit(f"{nm}: inertial not found")
+                body = (body[:m.start(2)] + f"{float(m.group(2)) * sc:.9g}" + body[m.end(2):m.start(4)]
+                        + " ".join(f"{float(v) * sc:.9g}" for v in m.group(4).split()) + body[m.end(4):])
     if a.imu_rp:
         # the IMU's mount error: the sim reads quat / gyro / acc in the frame of the site "imu", so turning the site by Rx(r) Ry(p) in the
         # torso frame makes every IMU reading that of a sensor mounted crooked by that much (the policy then stands "level" on a tilt)
@@ -110,7 +121,7 @@ def main():
         open(tmp, "w").write(text); os.replace(tmp, os.path.join(H, name))    # atomic: parallel replays may ask for the same variant
     print(sname)
     print(f"# {a.tag}: " + "; ".join(f"{attr} " + ", ".join(f"{n[:-6]}={v:g}" for n, v in sorted(t.items())) for attr, t in edits.items() if t)
-          + (f"; torso com +({a.torso_com})" if a.torso_com else "") + (f"; foot mu {a.foot_mu:g}" if a.foot_mu is not None else "")
+          + (f"; mass x {a.mass}" if a.mass else "") + (f"; torso com +({a.torso_com})" if a.torso_com else "") + (f"; foot mu {a.foot_mu:g}" if a.foot_mu is not None else "")
           + (f"; contact tc {a.contact_tc:g}" if a.contact_tc is not None else ""), file=sys.stderr)
 
 
