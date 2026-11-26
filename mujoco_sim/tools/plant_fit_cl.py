@@ -61,6 +61,8 @@ RUNS = {
     "surg2": ("2026-11-24_161813_balance_lm7t_t58w_surg", ""), "enc02": ("2026-11-23_091854_balance_lm7s_enc02", ""),
     "t58": ("2026-11-23_092509_balance_s5_t58", "s5_stillness_t58"), "t94": ("2026-11-23_105404_balance_s5_t94", "s5_stillness_t94"),
     "t28w": ("2026-11-20_165257_balance_lm7r_encup_t28w", ""),
+    # 2026-11-26: the operator's stop-set runs (fresh test data; the robot walked into the safety rope at the end of some blocks)
+    "1126a": ("2026-11-26_114702_balance_lm7t_t58w_surg", ""), "1126b": ("2026-11-26_115957_balance_lm7t_t58w_surg", ""),
 }
 LEG = ["hy", "hp", "hr", "kn", "ap", "ar"]
 ENC = [f"enc_{j}_{s}" for s in "lr" for j in LEG]                       # SDK motor order 0..11
