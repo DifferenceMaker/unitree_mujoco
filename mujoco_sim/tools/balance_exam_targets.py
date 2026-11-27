@@ -34,13 +34,19 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROBOT_XML = os.path.abspath(os.path.join(HERE, "..", "..", "unitree_robots", "h1_2", "h1_2_comx06_armature_hand790.xml"))
-OUT = os.path.abspath(os.path.join(HERE, "..", "results", "balance_exam_targets_v1.json"))
+OUT = os.path.abspath(os.path.join(HERE, "..", "results", "balance_exam_targets_v{}.json"))
 
 CHAIN = ["shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow", "wrist_roll", "wrist_pitch", "wrist_yaw"]
 REST = [0.4, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0]            # the balance policy's trained neutral, per arm (homing_commander HANDOVER_POSES default)
 SPEEDS = {"slow": 0.4, "normal": 0.8, "fast": 1.2}    # joint-speed caps, rad/s; fast = the training command's max_joint_speed
 SEED = 20261126
 MARGIN = 0.03                                          # m, collision margin of the planned motions
+# v2 (2026-11-27, the arm-hit audit): v1 skipped EVERY torso ~ shoulder pair ("the shoulder sits 0.5 cm off the torso by construction"),
+# so the shoulder ROLL and YAW links could go INTO the torso unseen: centre_mid put them 1.2-1.3 cm inside it and every policy's B1 /
+# B1w hit there (torso_link ~ shoulder_roll_link, 13.6 s of contact > 20 N in B1 = the holds). v2 keeps the torso ~ shoulder pairs at
+# >= SHOULDER_TORSO_MIN (the rest pose sits at 0.54 cm, every other v1 pose at 0.54-1.83 cm); every other pair keeps MARGIN.
+SHOULDER_TORSO_MIN = 0.004
+VERSION = 1
 LIMIT_MARGIN = 0.05                                    # rad kept from every joint limit
 # the trained hand box = rest hand position + workspace_offset of IKArmPoseCommand (p16c_sw_enc01 env.yaml), left hand
 BOX_OFFSET = ((-0.05, -0.15, -0.10), (0.55, 0.35, 0.85))
@@ -118,7 +124,8 @@ class Arms:
             if c.dist >= MARGIN or not (s1 or s2) or s1 == s2:       # only arm against body, or left arm against right arm
                 continue
             if "torso_link" in (n1, n2) and "shoulder" in n1 + n2:   # the shoulder sits 0.5 cm off the torso by construction
-                continue
+                if VERSION < 2 or c.dist >= SHOULDER_TORSO_MIN:   # v2: ... but never closer than that (see SHOULDER_TORSO_MIN)
+                    continue
             return f"{n1} ~ {n2} {c.dist * 100:+.1f} cm"
         for s, w in zip(("left", "right"), self.hands(q14)):
             if abs(w[1]) < 0.20 and w[0] < 0.14 and w[2] < 0.50:    # the column: trunk + thighs, 6 cm of hand around the wrist
@@ -276,11 +283,18 @@ def build():
     points = {s: {n: {"asked": [round(float(v), 3) for v in (np.array(POINTS[n]) * (1 if s == "left" else np.array([1, -1, 1])))],
                       "used": [round(float(v), 4) for v in sol[s][n][1]], "shrink": round(sol[s][n][2], 2),
                       "q": [round(float(v), 4) for v in sol[s][n][0]]} for n in POINTS} for s in sol}
-    return {"version": 1, "model": os.path.basename(ROBOT_XML), "frame": "torso_link", "hand_point": "wrist_yaw_link origin",
+    if VERSION >= 2:   # B2 (payload): the payload items of B1, each out and back to rest, played in a payload scene (tools/scene_payload.py)
+        by = {i["name"]: i for i in b1}
+        tests_b2 = [dict(by[n]) for p_ in PAYLOAD for n in (p_, p_ + ">rest")]
+    out = {"version": VERSION, "model": os.path.basename(ROBOT_XML), "frame": "torso_link", "hand_point": "wrist_yaw_link origin",
             "arm_order": "SDK: left [sh pitch, sh roll, sh yaw, elbow, wrist roll, wrist pitch, wrist yaw], then right",
             "rest": REST * 2, "speeds": SPEEDS, "seed": SEED, "margin_m": MARGIN,
             "trained_box_left": [[round(float(v), 3) for v in box_lo], [round(float(v), 3) for v in box_hi]],
             "points": points, "payload_items": PAYLOAD, "tests": {"B1": b1, "B1w": b1w, "B3": b3, "B6": b6}}
+    if VERSION >= 2:
+        out["tests"]["B2"] = tests_b2
+        out["shoulder_torso_min_m"] = SHOULDER_TORSO_MIN
+    return out
 
 
 def report(T):
@@ -301,8 +315,12 @@ def report(T):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", help="re-verify a stored list instead of building one")
-    ap.add_argument("--out", default=OUT)
+    ap.add_argument("--out", default="")
+    ap.add_argument("--version", type=int, default=1, help="1 = the stored v1 list's rules, 2 = the torso ~ shoulder check (2026-11-27)")
     a = ap.parse_args()
+    global VERSION
+    VERSION = a.version
+    a.out = a.out or OUT.format(VERSION)
     if a.check:
         T, A = json.load(open(a.check)), Arms()
         n = 0
