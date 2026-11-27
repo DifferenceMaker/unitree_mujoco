@@ -5,9 +5,11 @@ still while the arms move and reach for something at any type of movement ... Pe
 brutal because i want the manipulation to be rock solid." Same layout as the walk exam (results/EXAM2_SPEC.md): tests are
 instruments, the score is by quality, constraints are pass / fail, everything runs on the lock-step rig and is deterministic.
 
-Status: sections 1-3 are built and self-tested without a rig (tools/balance_exam_targets.py, tools/balance_exam_score.py,
-results/balance_exam_targets_v1.json). The rig side (the commander's reach player, the driver script, the report) is NOT built.
-No study runs on this exam until the operator says so.
+Status (2026-11-27): the offline half (tools/balance_exam_targets.py, tools/balance_exam_score.py,
+results/balance_exam_targets_v1.json) and the rig side of the manipulation blocks B0, B1, B1w, B3, B6 are built: the commander's
+`reach` plan line (Aspired worktree Aspired_Robot_Project-balexam, branch MM_rig_balexam; the walk exam's worktree is untouched)
+and the driver tools/balance_exam.sh. NOT built: B2 (payload in the hands), B4 (pushes while reaching), B5 (handover into the
+exam's score), B7, and the 100-point total. No study runs on this exam until the operator says so.
 
 ## 1. The stillness metric
 
@@ -45,6 +47,7 @@ body, legs, the other arm) and a keep-out column for the un-modelled hand; a blo
 | B1 reach grid | 64 | 272 s | 8 left-only, 8 right-only, 8 both-arm and 8 asymmetric poses (front low / mid / high / far, across the centre, side, overhead, behind), each out (hold 3 s) and back to rest (hold 1.5 s); speeds cycle slow / normal / fast |
 | B1w wild swings | 48 | 125 s | 6 pairs of extremes (overhead <-> behind, far front <-> behind, high <-> low, windmill left / right, side <-> centre crossing, side-high <-> front-low), 3 cycles each at the fast cap, 1 s at each end |
 | B3 sequence | 31 | 120 s | 30 seeded targets inside the trained hand box (seed 20261126), back to back with no return to rest, each arm at rest with probability 0.25, random speed class, hold 1.5 s |
+| B6 endurance | 20 | 113 s | B3's targets again, all at the slow cap, back to back, then home |
 
 10 B1 motions and 20 B1w motions end outside the hand box the trunk trains on (behind the body, far to the side): flagged per
 motion (`in_trained_box`), scored like the rest.
@@ -61,6 +64,21 @@ motion (`in_trained_box`), scored like the rest.
 | B5 handover | walk -> balance after forward, sideways, turning and combined commands, and balance -> walk | steps after the switch (main), time to quiet, final stance |
 | B6 endurance | 120 s of slow continuous manipulation (B3 at the slow cap, looped) | creep of the base, yaw drift, foot wander, d against the block's first frame |
 | B7 robot-like sim | B1 in a fitted plant and under encoder offsets | d; RECORDED ONLY until a plant fit on balance bags exists |
+
+### The rig side (tools/balance_exam.sh)
+
+    bash tools/balance_exam.sh <balance policy> [--blocks "B0 B1 B1w B3"] [--instance 60] [--tag NAME]
+
+One lock-step rig, deterministic (LOCKSTEP_DET, the plan queued at start-up). Plan line `reach X Y YAW BLOCK`: the commander
+switches to the balance policy, resets to the standing snapshot, stands 4 s with the arms at rest, then plays the block: motion i
+starts at t_run + sum of the earlier (move_s + hold_s), and every 20 ms step sends one zero velocity command and one 14-joint arm
+target = `balance_exam_score.commanded_q(item, previous target, t - start)` -- the same function the scorer evaluates, so the
+commanded hand point is identical on both sides. Recorded per step (logs/balance_exam/<tag>/reach_<block>.json): sim time, base
+position and attitude, torso yaw joint, commanded and measured arm joints, foot loads and heights, arm-contact peak and the sim's
+seconds-above-20 N counter, cumulative mechanical energy, the wrists; + the walk exam's stand metrics of the whole block (drift,
+sway, stance, lifts, arm hits). The scorer adds per motion: foot lifts, arm hits, arm sag (measured against commanded wrist).
+B0 is scored as the same hand-point distance with the arms at rest: over the whole 60 s against its first frame, and the worst
+5 s window against that window's own first frame. A fall ends the block; the motions after it score 0.
 
 ## 4. Score (100) and constraints
 
@@ -87,3 +105,38 @@ score is already 0 from 20 mm). No desk in version 1.
 - B2's load appearing and being released mid-reach (needs a sim-side force event; version 1 uses static mass).
 - The hand point: the wrist (now) or a grasp point further out along the hand.
 - B7 needs a real2sim fit on balance bags.
+
+## 6. First rig results (2026-11-27, logs/balance_exam/v1a_* stock rig, v1aH_* fitted plant H at cap 1.0)
+
+Four balance policies, blocks B0 B1 B1w B3 B6, one rig each, no dropped lock-step frame. d in mm.
+
+| policy | rig | B0: hand point after 60 s / worst 5 s | B0 steps > 1.5 cm | B1 median / p90 | B1w median / p90 | B3 median / p90 | B6 median / p90 | arm hits B1 / B1w |
+|---|---|---|---|---|---|---|---|---|
+| p13e_calm | stock | 344 / 118 | 0 | 77 / 191 | 159 / 438 | 97 / 273 | 81 / 442 | 8 / 14 |
+| p14h_stancewide | stock | 188 / 53 | 0 | 46 / 67 | 89 / 148 | 70 / 104 | 60 / 161 | 8 / 14 |
+| p16c_sw | stock | 155 / 37 | 0 | 50 / 85 | 87 / 179 | 54 / 100 | 56 / 106 | 9 / 15 |
+| p16c_sw_enc01 | stock | 395 / 127 | 2 | 55 / 97 | 83 / 105 | 85 / 110 | 74 / 124 | 8 / 15 |
+| p13e_calm | H | 71 / 26 | 0 | 50 / 241 | 165 / 449 | 117 / 322 | 249 / 504 | 8 / 14 |
+| p14h_stancewide | H | 934 / 232 | 8 | 101 / 187 | 119 / 238 | 114 / 156 | 106 / 202 | 9 / 14 |
+| p16c_sw | H | 149 / 104 | 4 | 82 / 120 | 119 / 189 | 89 / 161 | 76 / 178 | 8 / 16 |
+| p16c_sw_enc01 | H | 212 / 74 | 0 | 48 / 76 | 89 / 148 | 54 / 148 | 73 / 144 | 9 / 14 |
+
+Every block of every policy scores 0.0-0.45 of 10: no motion stays under 20 mm. What that is made of:
+
+1. **The stand itself moves.** With the arms at rest (B0) the base turns 5-23 deg to the right and slides 12-37 cm in 60 s (stock rig),
+   with the feet on the floor (no step above 1.5 cm for three of the four; the "foot lifts" there are 20 ms unloadings). The worst 5 s
+   window of the quiet stand (37-127 mm) is as large as the median reach (46-77 mm): the manipulation score currently measures the
+   rig's standing creep, not the reaction to the arms. The walk exam's handover stand shows the same rate (p16c_sw_enc01, arms at
+   rest, 10 s: 65 mm, -4.1 deg).
+2. The fitted plant H (fitted on walking) does not stand quieter: better for two policies, worse for two.
+3. The robot: its bags cannot settle this. Leg odometry is blind to a sliding foot (14-101 mm per minute measured in 8 balance stands,
+   no step in 7 of them); the IMU yaw moved 0.5-10 deg per minute in either direction (handling and gyro drift included).
+4. Arm hits: 8-9 in B1 and 14-16 in B1w for every policy = the same motions hit regardless of the policy, i.e. the measured arm
+   leaves the checked path (sag up to 26-33 cm during fast moves: the arm lags the 1.2 rad/s command). The list's 3 cm clearance is
+   checked on the commanded path only.
+5. Ordering by B1 median in the stock rig: p14h_stancewide 46, p16c_sw 50, p16c_sw_enc01 55, p13e_calm 77 (the September leaner last);
+   in H the order changes. With everything at 0 the 2-20 mm score has no resolution yet.
+
+Open before any score or study: (a) is the quiet-stand creep real? One robot check: balance policy, arms at rest, 60 s, tape marks
+at the feet (or the localisation pose). (b) if it is a rig artefact, the floor contact / the stand must be fixed or fitted first
+(B7 is then not optional); (c) the wild swings and the fast class against the arm's real tracking (hits, sag).

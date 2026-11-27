@@ -101,17 +101,64 @@ def score_block(rec, items, rest, hands_fn):
                      "tilt_deg": round(float(np.degrees(np.arccos(np.clip(dR[2, 2], -1, 1)))), 3),
                      "yaw_deg": round(float(np.degrees(np.arctan2(dR[1, 0], dR[0, 0]))), 3),
                      "in_trained_box": it.get("in_trained_box")})
+        rows[-1].update(extras(rec, k, hands_fn))
         prev = np.asarray(it["q"], float)
+    for it in items[len(rec["items"]):]:                      # a fall ended the block: the motions after it were never played
+        rows.append({"name": it["name"], "speed": it["speed"], "d_mm": None, "score": 0.0, "note": "not played"})
     return rows
+
+
+def extras(rec, k, hands_fn):
+    """what the commander's raw record adds for the frames k of one motion: foot lifts (a loaded foot going to 0 N), arm hits (the
+    sim's seconds-above-20 N counter growing), arm sag (measured against commanded wrist, torso frame, mm). {} for a bare record."""
+    out = {}
+    fz = rec.get("fz")
+    if fz and all(fz[i] is not None for i in k):
+        on = np.asarray([fz[i] for i in k], float) > 1.0                                  # [n, 2] loaded
+        out["foot_lifts"] = int((on[:-1] & ~on[1:]).sum())
+        out["foot_unloaded_s"] = round(float((~on).any(axis=1).sum() * float(rec.get("dt", 0.02))), 2)
+    scd = rec.get("scd")
+    if scd and scd[k[0]] is not None and scd[k[-1]] is not None:
+        g = np.diff(np.asarray([scd[i] for i in k], float)) > 0                           # intervals with an arm contact above 20 N
+        out["arm_hits"] = int(g[0]) + int((g[1:] & ~g[:-1]).sum()) if len(g) else 0
+        out["arm_contact_peak_N"] = round(float(max(rec["sc"][i] for i in k)), 1) if rec.get("sc") else None
+    if rec.get("arms") and rec.get("arms_cmd"):
+        j = k[:: max(1, len(k) // 25)]                                                    # 25 frames per motion are enough for a peak
+        sag = [np.linalg.norm(hands_fn(np.asarray(rec["arms"][i], float)) - hands_fn(np.asarray(rec["arms_cmd"][i], float)), axis=1).max() for i in j]
+        out["arm_sag_mm"] = round(float(max(sag)) * 1000.0, 1)
+    return out
+
+
+def score_stand(rec, rest, hands_fn):
+    """B0, the quiet stand: the same hand-point distance with the arms at rest, against the block's first frame, over the whole
+    block (so slow creep counts in full); + the worst 5 s window against that window's own first frame (what a 5 s reach would see)"""
+    t = np.asarray(rec["t"], float)
+    p = np.asarray(rec["p"], float)
+    R = rot(np.asarray(rec["quat"], float)) @ rot_z(np.asarray(rec["torso"], float))
+    h = hands_fn(np.asarray(rest, float))                                                 # [2, 3]
+    pos = p[:, None, :] + np.einsum("nij,hj->nhi", R, h)                                  # [n, 2, 3] the rest hand points in the world
+    d = np.linalg.norm(pos - pos[0], axis=2).max(axis=1) * 1000.0
+    n = max(1, int(round(5.0 / float(np.median(np.diff(t))))))
+    win = [float(np.linalg.norm(pos[i:i + n] - pos[i], axis=2).max()) * 1000.0 for i in range(0, max(1, len(t) - n), max(1, n // 5))]
+    k = np.arange(len(t))
+    return dict({"name": "quiet stand", "dur_s": round(float(t[-1] - t[0]), 1), "d_mm": round(float(d.max()), 2), "d_end_mm": round(float(d[-1]), 2),
+                 "d_5s_worst_mm": round(max(win), 2), "score_5s": round(score_of(max(win)), 2)}, **extras(rec, k, hands_fn))
 
 
 def summary(rows):
     s = [r["score"] for r in rows]
     d = [r["d_mm"] for r in rows if r["d_mm"] is not None]
-    return {"n": len(rows), "score_mean": round(float(np.mean(s)), 2), "score_min": round(float(np.min(s)), 2),
-            "d_mm_median": round(float(np.median(d)), 2), "d_mm_p90": round(float(np.percentile(d, 90)), 2), "d_mm_max": round(float(np.max(d)), 2),
-            "perfect": int(sum(x >= 10.0 for x in s)), "zero": int(sum(x <= 0.0 for x in s)),
-            "unsettled": int(sum(1 for r in rows if r.get("settled") is False))}
+    out = {"n": len(rows), "score_mean": round(float(np.mean(s)), 2), "score_min": round(float(np.min(s)), 2),
+           "d_mm_median": round(float(np.median(d)), 2) if d else None, "d_mm_p90": round(float(np.percentile(d, 90)), 2) if d else None,
+           "d_mm_max": round(float(np.max(d)), 2) if d else None,
+           "perfect": int(sum(x >= 10.0 for x in s)), "zero": int(sum(x <= 0.0 for x in s)),
+           "unsettled": int(sum(1 for r in rows if r.get("settled") is False)), "not_played": int(sum(1 for r in rows if r.get("note") == "not played"))}
+    for key in ("foot_lifts", "arm_hits"):                    # the hard constraints' counts over the block
+        if any(key in r for r in rows): out[key] = int(sum(r.get(key, 0) for r in rows))
+    if any("arm_sag_mm" in r for r in rows): out["arm_sag_mm_max"] = max(r.get("arm_sag_mm", 0.0) for r in rows)
+    tb = [r for r in rows if r.get("in_trained_box") and r["d_mm"] is not None]
+    if tb and len(tb) < len(rows): out["score_mean_in_trained_box"] = round(float(np.mean([r["score"] for r in tb])), 2)
+    return out
 
 
 def selftest():
@@ -161,16 +208,28 @@ def main():
     ap.add_argument("record", nargs="?")
     ap.add_argument("--targets", default=TARGETS)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--json", default="", help="also write the rows + the summary here")
     a = ap.parse_args()
     if a.selftest or not a.record:
         raise SystemExit(0 if selftest() else 1)
     from balance_exam_targets import Arms
     T, rec, A = json.load(open(a.targets)), json.load(open(a.record)), Arms()
-    rows = score_block(rec, T["tests"][rec["test"]], T["rest"], A.hands)
+    if rec["test"] == "B0":
+        rows, sm = [], score_stand(rec, T["rest"], A.hands)
+    else:
+        rows = score_block(rec, T["tests"][rec["test"]], T["rest"], A.hands)
+        sm = summary(rows)
     for r in rows:
+        if r["d_mm"] is None:
+            print(f"{r['name']:44s} {r.get('note')}: score 0"); continue
         print(f"{r['name']:44s} d {r['d_mm']:7.2f} mm  score {r['score']:5.2f}  worst at {r['t_worst_s']:5.2f} s ({r['during']})  settle {r['settle_s']:.2f} s  "
-              f"shift {r['base_shift_mm']:.1f} mm tilt {r['tilt_deg']:.2f} deg yaw {r['yaw_deg']:+.2f} deg")
-    print(rec["test"], json.dumps(summary(rows)))
+              f"shift {r['base_shift_mm']:.1f} mm tilt {r['tilt_deg']:.2f} deg yaw {r['yaw_deg']:+.2f} deg"
+              + (f"  lifts {r['foot_lifts']}" if r.get("foot_lifts") else "") + (f"  ARM HITS {r['arm_hits']}" if r.get("arm_hits") else "")
+              + (f"  sag {r['arm_sag_mm']:.0f} mm" if "arm_sag_mm" in r else ""))
+    print(rec["test"], rec.get("result", ""), json.dumps(sm))
+    if a.json:
+        json.dump({"test": rec["test"], "result": rec.get("result"), "balance": rec.get("balance"), "fell": rec.get("fell"), "summary": sm, "rows": rows,
+                   "segments": rec.get("segments")}, open(a.json, "w"), indent=1)
 
 
 if __name__ == "__main__":

@@ -241,7 +241,7 @@ def build():
             b1w.append(item(f"swing:{tag}:{c + 1}a", qa, "fast", 1.0, qb))
         b1w.append(item(f"swing:{tag}:out", rest14, "fast", 1.5, qa))
     # B3: 30 seeded targets in the trained box, back to back (no return to rest), each arm at rest with probability 0.25
-    b3, prev, tries = [], rest14, 0
+    b3, prev, tries, b3_q = [], rest14, 0, []
     while len(b3) < 30 and tries < 2000:
         tries += 1
         qs = []
@@ -261,8 +261,18 @@ def build():
         q14 = np.concatenate(qs)
         it = item(f"seq:{len(b3) + 1:02d}", q14, sp[int(rng.integers(3))], 1.5, prev)
         if it["blocked"] is None:
-            b3.append(it); prev = q14
+            b3.append(it); prev = q14; b3_q.append(q14)
     b3.append(item("seq:rest", rest14, "normal", 1.5, prev))
+    # B6 endurance: B3's targets again at the slow cap, back to back, until about 2 minutes are full, then home (no new random draw)
+    b6, prev, tot = [], rest14, 0.0
+    for n, q14 in enumerate(b3_q):
+        it = item(f"slow:{n + 1:02d}", q14, "slow", 1.5, prev)
+        if it["blocked"] is not None:
+            continue
+        if tot + it["move_s"] + it["hold_s"] > 112.0:
+            break
+        b6.append(it); prev = q14; tot += it["move_s"] + it["hold_s"]
+    b6.append(item("slow:rest", rest14, "slow", 1.5, prev))
     points = {s: {n: {"asked": [round(float(v), 3) for v in (np.array(POINTS[n]) * (1 if s == "left" else np.array([1, -1, 1])))],
                       "used": [round(float(v), 4) for v in sol[s][n][1]], "shrink": round(sol[s][n][2], 2),
                       "q": [round(float(v), 4) for v in sol[s][n][0]]} for n in POINTS} for s in sol}
@@ -270,7 +280,7 @@ def build():
             "arm_order": "SDK: left [sh pitch, sh roll, sh yaw, elbow, wrist roll, wrist pitch, wrist yaw], then right",
             "rest": REST * 2, "speeds": SPEEDS, "seed": SEED, "margin_m": MARGIN,
             "trained_box_left": [[round(float(v), 3) for v in box_lo], [round(float(v), 3) for v in box_hi]],
-            "points": points, "payload_items": PAYLOAD, "tests": {"B1": b1, "B1w": b1w, "B3": b3}}
+            "points": points, "payload_items": PAYLOAD, "tests": {"B1": b1, "B1w": b1w, "B3": b3, "B6": b6}}
 
 
 def report(T):
