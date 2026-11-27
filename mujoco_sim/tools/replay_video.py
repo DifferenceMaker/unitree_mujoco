@@ -304,6 +304,8 @@ def main():
                                                                  "when the P0 panel is left out)")
     ap.add_argument("--stills", default="", help="comma list of replay times: PNG frames next to --out, no video")
     ap.add_argument("--max-frames", type=int, default=0, help="debug: stop after this many frames")
+    ap.add_argument("--chart-bag", default="", help="the run's robot bag for the strips and the roll gauges only (the robot's full-rate "
+                                                    "lean, black), WITHOUT a bag panel: e.g. camera footage | sim | sim")
     a = ap.parse_args()
 
     import mujoco
@@ -322,8 +324,8 @@ def main():
     if len(runs) > 1:
         sys.exit(f"the replays are of different robot runs: {sorted(runs)}")
     R = None
-    if "bag" in kinds:
-        bag = os.path.expanduser(pairs[kinds.index("bag")][1][4:])
+    bag = os.path.expanduser(pairs[kinds.index("bag")][1][4:]) if "bag" in kinds else (os.path.expanduser(a.chart_bag) if a.chart_bag else None)
+    if bag:
         R = rr.load_robot(bag, plan=reps[0]["plan"] if reps else None)       # exits if the bag is another run than the plan's
         al = R["align"]
         print(f"[bag] {R['bag']}: switch {al['balance']} -> {al['walk']} from /MovementModule/policy_active; residuals tab line "
@@ -365,7 +367,7 @@ def main():
             panels.append({"kind": "video", "label": lab, "hex": rf.ROBOT, "state": None, "rep": None, "spec": d[6:]})
         else:
             panels.append({"kind": "bag", "label": lab, "hex": rf.ROBOT, "state": None, "rep": None})
-    if R:
+    if R and "bag" in kinds:                       # --chart-bag: the bag feeds the charts, no panel to place
         anchor = None
         sp = next((p for p in panels if p["kind"] == "sim"), None)
         if sp:                                       # the robot starts where the first sim starts: light and floor read alike
