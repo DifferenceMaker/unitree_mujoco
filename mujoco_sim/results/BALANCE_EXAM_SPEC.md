@@ -8,7 +8,7 @@ instruments, the score is by quality, constraints are pass / fail, everything ru
 Status (2026-11-27 evening): every block of version 1 runs on the rig (B0 B1 B1w B2 B3 B4 B5 B6; B7 = `--plant`, recorded only), the
 100-point record (tools/balance_exam_report.py, both scales) and the batch driver (tools/balance_exam_batch.sh) are built and tested on
 p16c_sw_enc01 and p14h_stancewide (section 9). Defaults now: ELLIPTIC CONTACT (section 3), the motion list v2 (section 7: the v1 list's
-arm hits were the list's own), the walk slot lm7t_t58w_surg (B5's walk). Commander: Aspired worktree Aspired_Robot_Project-balexam,
+arm hits were the list's own), the walk slot = CURRENT_LOCOMOTION (B5's walk; read at launch, section 3). Commander: Aspired worktree Aspired_Robot_Project-balexam,
 branch MM_rig_balexam (the walk exam's worktree is untouched). OPEN choices are marked; nothing here has the operator's approval
 beyond sections 1-4 of the 11-26 design. No study runs on this exam until the operator says so.
 
@@ -43,6 +43,16 @@ Per motion also: settle time (end of the arm motion until the body-caused hand s
 worst frame was made of (base shift mm, tilt change deg, yaw change deg), foot lifts (a loaded foot unloading) and STEPS: a lift-off
 whose foot rises more than 1.5 cm above its last loaded height (a 20 ms unloading of a rocking foot is not a step).
 
+Recorded per motion, NOT scored (operator 2026-11-27: "the main thing is WHILE the motion of manipulating is happening"; "why only at
+the hand? why not at the torso too?"):
+- MOVE / HOLD: d_move_mm = max d while the arm moves (t - t0 < move_s), d_hold_mm = max d during the hold against t0 (it carries what
+  the move left behind), d_hold_own_mm = the hold measured from its own first frame (what the body does while the arm is still).
+- The TORSO: torso_mm = the torso_link origin's displacement against t0 (in this body that origin IS the pelvis origin, the waist
+  joint sits there), chest_mm = the point 0.42 m up the torso between the shoulder joints (where a lean shows: 1 deg = 7.4 mm),
+  torso_tilt_deg = the angle between the torso z axes (roll / pitch), torso_yaw_deg = the signed yaw change with the largest |.|.
+  B0 carries the same over its 60 s. Block summaries: median and p90 of each; record metrics b<k>_torso_mm_median / _p90,
+  _chest_mm_*, _tilt_deg_*, _yaw_deg_*, b<k>_d_move_median_mm, _d_hold_median_mm, _d_hold_own_median_mm.
+
 ## 2. The arm motions (results/balance_exam_targets_v2.json; v1 kept)
 
 Resolved once by tools/balance_exam_targets.py (`--version 2`) and stored as joint targets: the rig only plays the file ("random to
@@ -72,17 +82,17 @@ trunk trains on (behind the body, far to the side): flagged per motion (`in_trai
 |---|---|---|
 | B0 quiet stand | 60 s, arms at rest | hand-point distance over 60 s and in the worst 5 s window, base drift, yaw drift, steps, the walk exam's stand metrics |
 | B1 reach grid + B1w wild swings | section 2 | d and score per motion (both scales), settle time, steps, arm hits, arm sag |
-| B2 payload | B2 of the list with 0.5 and 1.0 kg static mass in each hand, one rig launch per level | the same |
+| B2 payload | B2 of the list with 0.25, 0.5, 0.75 and 1.0 kg static mass in each hand (0 = B1's own items), one rig launch per level | the same, per level (metrics b2_d_median_mm_<kg>) |
 | B3 sequence | section 2 | worst d, mean score, steps |
 | B4 pushes | the walk exam's standing pushes (0.5 / 1.0 / 1.5 m/s x 8 directions = 24) + 8 pushes at 1.0 m/s during a held both-arm far reach | held, steps, distance travelled, energy, torso lean while recovering, arm hits |
-| B5 handover | walk -> balance after a 4 s walk forward, sideways, turning and combined (4), balance -> walk (1) | steps after the switch (main), time of the last one, late steps, drift / yaw after, final stance |
+| B5 handover | walk -> balance after a 4 s walk forward, sideways, turning and combined, switched like the teleop 'p' key (4, scored) and like the homing commander's arrival (4, recorded); balance -> walk (1, scored) | steps after the switch (main), the old policy's steps while the gate waits, time of the last one, late steps, drift / yaw after, final stance |
 | B6 endurance | 113 s of slow continuous manipulation (B3 at the slow cap) | d per motion, creep of the rest hand point over the block, base / yaw drift |
 | B7 robot-like sim | any block with `--plant` (a fitted plant) | RECORDED ONLY until a plant fit on balance bags exists |
 
 ### The rig side (tools/balance_exam.sh)
 
     bash tools/balance_exam.sh <balance policy> [--blocks "B0 B1 B1w B2 B3 B4 B5 B6"] [--instance 60] [--tag NAME] [--out DIR]
-         [--walk lm7t_t58w_surg] [--targets results/balance_exam_targets_v2.json] [--contact elliptic|none|noslip|both]
+         [--walk SLUG (default CURRENT_LOCOMOTION)] [--targets results/balance_exam_targets_v2.json] [--contact elliptic|none|noslip|both]
          [--payloads "0.5 1.0"] [--plant results/plant_fit_cl_H.json --cap 1.0] [--ff 1]
 
 One lock-step rig per launch, deterministic (LOCKSTEP_DET, the whole plan queued at start-up, instance 60 and up only). Every
@@ -101,9 +111,14 @@ block starts from the standing snapshot (reset_at; TEST_RESET). The plan lines (
   (p16c_sw_enc01 ended at (0.33, -4.48) from (-3, 0); the closest it came to the desk was 2.9 m). Every score file carries
   block.desk_min_m (the base's closest approach to the desk top) and the record metrics.desk_min_m.
 - `bho X Y YAW <variant>` -- B5, one variant per line, each from the standing snapshot. fwd (vx 0.3), side (vy 0.2), turn
-  (wz 0.5), comb (vx 0.2, vy -0.1, wz -0.3): the WALK policy stands 2 s, walks 4 s, stops for 1 s (the homing commander's HOLD_S
-  before its switch request), the balance is requested ("switch_bal") and "after" = 15 s from the frame it became active.
-  b2w: the balance stands 5 s, the walk is requested, "after" = 10 s at zero command. The arms are at rest throughout.
+  (wz 0.5), comb (vx 0.2, vy -0.1, wz -0.3): the WALK policy stands 2 s and walks 4 s; then, in the MAIN variants, the command drops
+  to zero and the balance is requested ("switch_bal") in the same step -- the robot's teleop 'p' key (walk_teleop.py: "zero first,
+  then ask", one key), the way the operator hands over on the robot. MovementModule switches on the first frame its standing gate
+  has held for MM_SWITCH_HOLD_SEC 0.3 s: upright, gyro < MM_SWITCH_GYRO 0.3 rad/s, zero user command, both knees loaded (> 10 Nm)
+  (main.py _switch_gate / _maybe_switch, hard cut) -- so the walk's own stopping steps happen during the wait and the balance can
+  inherit a robot that is still settling. "<v>_hold" (recorded, not scored) = the homing commander's arrival: 1 s at zero (its
+  HOLD_S), then the request. "after" = 15 s from the frame the balance became active. b2w: the balance stands 5 s, the walk is
+  requested, "after" = 10 s at zero command. The arms are at rest throughout.
 
 Recorded per step (reach_<block>.json; B4 / B5 also carry the segment name and the active policy): sim time, base position and
 attitude, torso yaw joint, commanded and measured arm joints, foot loads and heights, arm-contact peak and the sim's
@@ -122,11 +137,14 @@ Scenes. Every variant is a NEW file next to the stock one, passed to the sim wit
   geom. The Bridge's arm gravity feed-forward does not know it: the arm sags under it. Worked: 1.0 kg with the arm straight forward
   (0.60 m from the shoulder) = 5.9 Nm more on the shoulder pitch (limit 40 Nm), and the whole-body centre of mass 1.5 cm forward.
 - The WALK SLOT is part of the exam: the sim takes its standing snapshot (every block's start) at sim 10 s under the walk policy the
-  rig starts on. Fixed to lm7t_t58w_surg (also B5's walk); the v1a / v1aH / cx runs had lm7p_enc_best there (not comparable frame for
-  frame).
+  rig starts on, and B5 hands over from / to it. It is $ASPIRED/MovementModule/policy/CURRENT_LOCOMOTION read at launch (operator
+  2026-11-27: "the locomotion policies may change and the balance policies have to change with them"; `--walk` overrides), recorded
+  as meta.walk (+ summary walk_source). On 2026-11-27 that pointer says lm7i_combo_soft in the balexam, homing and main checkouts (stale
+  since 11-02; the robot walks lm7t picks): the exam uses lm7i_combo_soft until the operator moves the pointer (section 9 compares
+  it with lm7t_t58w_surg). The v1a / v1aH / cx runs had lm7p_enc_best there, the 11-27 bx runs lm7t_t58w_surg.
 
 Output: logs/balance_exam/<tag>/ (or --out) = plan.txt, rig.log, stack.log, reach_*.json, score_*.json / .txt, summary.json
-(contact, targets, scene, walk, wall_s, dropped lock-step frames), wall_s; pay05/ and pay10/ the same for B2. Wall time 279 s per
+(contact, targets, scene, walk, wall_s, dropped lock-step frames), wall_s; pay025/ pay050/ pay075/ pay100/ the same for B2. Wall time 279 s per
 policy (main launch 221 s at ~5.7x real time, two B2 launches 29 s each; two rigs side by side).
 
 ## 4. Score (100) and constraints (tools/balance_exam_report.py)
@@ -136,9 +154,9 @@ motion score of a distance on the scale in use. Formulas marked OPEN are exam-si
 
 | Part | Max | Formula | Worked |
 |---|---|---|---|
-| manip | 35 | B1 15 + B1w 8 + B3 7 + B2 5, each x mean motion score / 10 (B2 = the mean over the two payload levels) | log, p16c_sw_enc01: 15 x 0.366 + 8 x 0.230 + 7 x 0.271 + 5 x 0.299 = 10.7 |
+| manip | 35 | B1 15 + B1w 8 + B3 7 + B2 5, each x mean motion score / 10 (B2 = the mean over the four payload levels) | log, p16c_sw_enc01: 15 x 0.366 + 8 x 0.230 + 7 x 0.271 + 5 x 0.299 = 10.7 |
 | push | 15 | 15 x mean over the 32 planned pushes of: 0 if it fell, else 1 - 0.5 min(1, steps / 4) - 0.5 min(1, dist / 0.5 m) (OPEN) | held, 2 steps, 0.2 m: 1 - 0.25 - 0.2 = 0.55 |
-| handover | 10 | 10 x mean over the 5 variants of: 0 if it fell or the switch failed, else 0.7 clip(1 - steps / 6) + 0.3 clip(1 - (t_last - 2 s) / 8 s), t_last = the last step's touchdown after the switch (0 without a step) (OPEN) | 3 steps, the last ending 4 s after the switch: 0.35 + 0.225 = 0.575 |
+| handover | 10 | 10 x mean over the 5 scored variants (fwd side turn comb with the teleop trigger, b2w) of: 0 if it fell or the switch failed, else 0.7 clip(1 - steps / 6) + 0.3 clip(1 - (t_last - 2 s) / 8 s), t_last = the last step's touchdown after the switch (0 without a step) (OPEN) | 3 steps, the last ending 4 s after the switch: 0.35 + 0.225 = 0.575 |
 | stand | 10 | B0: 0.5 s(worst 5 s window) + 0.5 s(whole 60 s), minus 2.5 per step, floor 0 (OPEN) | log, 75 mm / 129 mm: 0.5 x 2.12 + 0.5 x 0.96 = 1.54 |
 | endurance | 10 | B6: 0.5 x mean motion score + 0.5 s(creep), creep = the rest hand point's distance first -> last frame of B6 (OPEN) | log, mean 2.99, creep 375 mm (s 0): 1.50 |
 | survival | 10 | 10 x max(0, 1 - falls / 4); falls in every block but B4 (a push fall is scored in push: the walk exam's convention) (OPEN) | 1 fall: 7.5 |
@@ -253,6 +271,22 @@ Every one is torso_link ~ shoulder_roll_link (left arm for kicks toward the righ
 collision geoms are the meshes' convex hulls: the torso hull fills the concave flank next to the shoulder. Whether the robot's arm
 touches there is a hardware question; the constraint counts them (section 5).
 
+HULL vs TRUE MESH (2026-11-27, offline: the STL meshes as MuJoCo loads them, placed by FK at rest with the left shoulder roll swept
+0 .. -0.40 rad; true = the triangle meshes, nearest-triangle distances; hull = MuJoCo's collision shape, its own contact distance):
+
+| | at rest | first contact (inward shoulder roll) |
+|---|---|---|
+| shoulder_roll_link ~ torso, convex HULLS (what the rig collides) | 5.4 mm | -0.10 rad (5.7 deg) |
+| shoulder_roll_link ~ torso, TRUE meshes | 17.3 mm (shrinks ~0.45 mm per 0.01 rad) | about -0.36 rad (0.9 mm at -0.34, 0.1 mm at -0.36; the joint limit is -0.38) |
+
+The torso's hull fills the concave flank at the shoulder. In B4 the measured shoulder roll never got past -0.117 / +0.115 rad (bx3, both
+policies, over every hit frame): the hull stops the arm there, the true parts would still be 12 mm apart. The push hits are hull
+artefacts (how far the arm would swing without the hull is not measured; 0.36 rad is 3x what the kick produced). Not every arm hit is:
+the v1 centre_mid pose touches on the TRUE meshes too (shoulder_yaw_link ~ torso 0.0 mm; v2's centre_mid 48 mm, shoulder_roll 19 mm).
+Options for the operator (the frozen MJCF stays as it is): (a) a VARIANT body whose torso collision is a convex decomposition of the
+STL (a new file like the plant variants, used by every launch); (b) an offline true-mesh check of every hit frame (the measured arm
+joints are in the raw records) -> a metric arm_hits_true the constraint could read; (c) keep the hull count.
+
 ## 8. The record and the batch driver (the study interface: balance_record_contract.md)
 
     bash tools/balance_exam_batch.sh --parallel N --tag TAG [--contact elliptic|none] [--blocks "..."] [--walk SLUG] [--targets F]
@@ -269,7 +303,10 @@ b0_drift_rate_mm_min, b1_score_lin, b*_score_log, b4_falls / held_stand / held_r
 drift_after_mm_max / yaw_after_deg_max, power_W, lifts_manip, falls_by_block, arm_hits_by_block, lifts_by_block, torque_share_by_block.
 `complete` = every block scored (B0 B1 B1w B3 B4 B6, the 5 B5 variants, >= 1 B2 level); `feasible` = complete and all four c <= 0.
 ADDED as well: `constraints_detail` (per constraint the text the value is made of: the fallen pushes, the arm hits per block and per
-push), metrics.falls_push / falls_all (falls = outside the pushes, the walk exam's rule), metrics.desk_min_m.
+push), metrics.falls_push / falls_all (falls = outside the pushes, the walk exam's rule), metrics.desk_min_m, arm_hits_manip (every
+block but B4) / arm_hits_push (B4) beside arm_hits_total, b2_d_median_mm_<kg> and b2_score_log_<kg> per payload level (kg as
+"0.25" .. "1.00"), the torso and move / hold medians (section 1), b5_by_variant (steps, the old policy's steps while the gate waited,
+switch wait, drift, yaw, points per variant), b5_hold_steps_after_switch / b5_hold_drift_after_mm_max (the recorded hold variants).
 A launch whose stack log shows a dropped lock-step frame ("no MovementModule command for policy frame") is run once more
 (balance_exam.sh launch_det; the first try's log kept as stack_try1.log): bx2 lost the very first policy frame of one B2 launch while a
 second rig was starting, and that launch's standing snapshot -- and its B2 numbers -- differed (log total 42.23 vs 42.17).
