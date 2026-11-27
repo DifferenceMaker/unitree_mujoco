@@ -13,6 +13,9 @@ point is and where it would be had the body not moved since t0. Lean, yaw and sl
 
     d_item = max over both hands and over the motion + its hold          (mm)
     score  = 10 * clip(1 - (d_item - 2) / 18, 0, 1)                      10 up to 2 mm, 0 from 20 mm (operator: "be brutal")
+    score_log = 10 * clip(1 - log10(d_item / 2) / log10(200 / 2), 0, 1)  the LOG scale beside it (2026-11-27, OPEN): 2 mm = 10, 20 mm = 5,
+                                                                          200 mm = 0 -- resolution where today's policies are (40-130 mm)
+Worked (log): d = 60 mm -> 10 * (1 - log10(30) / 2) = 10 * (1 - 1.477 / 2) = 2.6 / 10 (linear: 0).
 
 Worked: the 2026-09-10 hardware lean of p13e_calm, 1.03 deg backward about the ankles with the hands at shoulder height (1.39 m
 above the ankle): 1.39 * sin(1.03 deg) = 25 mm -> 0 / 10. One degree of torso yaw with a hand 0.5 m ahead: 8.7 mm -> 6.3 / 10.
@@ -35,11 +38,87 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGETS = os.path.abspath(os.path.join(HERE, "..", "results", "balance_exam_targets_v1.json"))
 D_FULL_MM, D_ZERO_MM = 2.0, 20.0       # 10 / 10 up to here, 0 / 10 from here
+D_LOG_ZERO_MM = 200.0                  # the log scale: 10 at D_FULL_MM, 5 at 20 mm, 0 from here (2026-11-27, OPEN for the operator)
 SETTLE_MM_S, SETTLE_WIN_S = 5.0, 0.2
+STEP_M = 0.015                         # a foot lift-off counts as a STEP when the foot rises more than this above its last loaded height
+LOADED_N = 1.0
+# the motor torque limits (N m), the sim's "tq" order = the MJCF actuator order (h1_2_comx06_armature_hand790.xml actuatorfrcrange)
+TAU_LIMIT = [200, 200, 200, 300, 60, 40, 200, 200, 200, 300, 60, 40, 200] + [40, 40, 18, 18, 19, 19, 19] * 2
+TAU_WIN_S = 10.0                       # the torque part: rms over a sliding 10 s window (an I^2 t average) / the limit
 
 
 def score_of(d_mm):
     return 10.0 * float(np.clip(1.0 - (d_mm - D_FULL_MM) / (D_ZERO_MM - D_FULL_MM), 0.0, 1.0))
+
+
+def score_log(d_mm):
+    """the log scale beside the approved linear one: 10 * clip(1 - log10(d / 2) / log10(200 / 2), 0, 1)"""
+    return 10.0 * float(np.clip(1.0 - np.log10(max(float(d_mm), 1e-9) / D_FULL_MM) / np.log10(D_LOG_ZERO_MM / D_FULL_MM), 0.0, 1.0))
+
+
+def lift_steps(fz, fh, idx, t=None):
+    """STEPS among the frames idx: per foot, a run of unloaded frames (fz <= LOADED_N) whose height rises more than STEP_M above the
+    foot's last loaded height (a 20 ms unloading of a rocking foot is not a step). [(foot 0 = L / 1 = R, first frame, last frame, apex m)]"""
+    out = []
+    for f in (0, 1):
+        ref, run = None, None
+        for i in idx:
+            if fz[i] is None or fh[i] is None:
+                continue
+            if fz[i][f] > LOADED_N:
+                if run is not None:
+                    out.append((f, run[0], run[2], run[1])); run = None
+                ref = fh[i][f]
+            else:
+                if ref is None:
+                    ref = fh[i][f]
+                a = fh[i][f] - ref
+                run = (i, a, i) if run is None else (run[0], max(run[1], a), i)
+        if run is not None:
+            out.append((f, run[0], run[2], run[1]))
+    return sorted([s for s in out if s[3] > STEP_M], key=lambda s: s[1])
+
+
+def torque_share(tq, t):
+    """the torque part: per leg / torso motor the rms torque over a sliding TAU_WIN_S window divided by its limit; the max over the
+    13 motors and the windows (an I^2 t load: 0.3 = a motor carried 30 % of its limit as a 10 s average). None without torques"""
+    rows = [i for i, v in enumerate(tq) if v is not None and len(v) >= 13]
+    if len(rows) < 10:
+        return None
+    Q = np.asarray([tq[i][:13] for i in rows], float) / np.asarray(TAU_LIMIT[:13], float)
+    tt = np.asarray([t[i] for i in rows], float)
+    n = max(1, int(round(TAU_WIN_S / float(np.median(np.diff(tt))))))
+    c = np.vstack([np.zeros((1, 13)), np.cumsum(Q ** 2, axis=0)])
+    if len(Q) <= n:
+        ms = c[-1] / len(Q)
+        return {"share": round(float(np.sqrt(ms.max())), 4), "motor": int(np.argmax(ms)), "win_s": round(float(tt[-1] - tt[0]), 1)}
+    ms = (c[n:] - c[:-n]) / n                                                             # [windows, 13] mean square / limit^2
+    j = np.unravel_index(int(np.argmax(ms)), ms.shape)
+    return {"share": round(float(np.sqrt(ms[j])), 4), "motor": int(j[1]), "win_s": TAU_WIN_S,
+            "share_mean": round(float(np.sqrt(ms.mean(axis=0)).max()), 4)}
+
+
+def block_extras(rec, rest, hands_fn):
+    """per block (any raw record): the base drift and yaw drift first -> last frame, the creep at the rest hand point (both ends of
+    a reach block are at rest), mechanical energy and power, the torque share, the steps over the whole block"""
+    t = np.asarray(rec["t"], float)
+    p = np.asarray(rec["p"], float)
+    R = rot(np.asarray(rec["quat"], float)) @ rot_z(np.asarray(rec["torso"], float))
+    h = hands_fn(np.asarray(rest, float))
+    a, b = p[0][:, None] + R[0] @ h.T, p[-1][:, None] + R[-1] @ h.T                       # [3, 2] the two rest hand points
+    yaw = lambda M: float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+    out = {"dur_s": round(float(t[-1] - t[0]), 2), "base_drift_mm": round(float(np.linalg.norm(p[-1, :2] - p[0, :2])) * 1000.0, 1),
+           "yaw_drift_deg": round((yaw(R[-1]) - yaw(R[0]) + 180.0) % 360.0 - 180.0, 2),
+           "creep_mm": round(float(np.linalg.norm(b - a, axis=0).max()) * 1000.0, 1)}
+    en = [v for v in rec.get("en") or [] if v is not None]
+    if len(en) >= 2:
+        out["energy_J"] = round(float(en[-1] - en[0]), 1); out["power_W"] = round(out["energy_J"] / max(out["dur_s"], 1e-6), 2)
+    if rec.get("tq"):
+        out["torque"] = torque_share(rec["tq"], rec["t"])
+    if rec.get("fz") and rec.get("fh"):
+        st = lift_steps(rec["fz"], rec["fh"], range(len(t)))
+        out["steps"] = len(st); out["step_t"] = [round(float(t[s[1]] - t[0]), 2) for s in st]
+    return out
 
 
 def rot(q):
@@ -77,7 +156,7 @@ def score_block(rec, items, rest, hands_fn):
         t0, t1 = float(mark["t0"]), float(mark["t0"]) + it["move_s"] + it["hold_s"]
         k = np.where((t >= t0 - 1e-9) & (t < t1 - 1e-9))[0]
         if len(k) < 2:
-            rows.append({"name": it["name"], "d_mm": None, "score": 0.0, "note": "no frames"})
+            rows.append({"name": it["name"], "d_mm": None, "score": 0.0, "score_log": 0.0, "note": "no frames"})
             prev = np.asarray(it["q"], float)
             continue
         h = np.stack([hands_fn(commanded_q(it, prev, ti - t0)) for ti in t[k]])           # [n, 2, 3] commanded, torso frame
@@ -95,6 +174,7 @@ def score_block(rec, items, rest, hands_fn):
         settle = 0.0 if len(late) == 0 else float(tm[late[-1]] - it["move_s"])
         dR = R[k[0]].T @ R[k[w]]
         rows.append({"name": it["name"], "speed": it["speed"], "d_mm": round(float(d[w]), 2), "score": round(score_of(float(d[w])), 2),
+                     "score_log": round(score_log(float(d[w])), 2),
                      "t_worst_s": round(float(t[k][w] - t0), 2), "during": "move" if t[k][w] - t0 < it["move_s"] else "hold",
                      "settle_s": round(settle, 2), "settled": bool(settle < it["hold_s"] - SETTLE_WIN_S),
                      "base_shift_mm": round(float(np.linalg.norm(p[k[w]] - p[k[0]]) * 1000.0), 2),
@@ -104,7 +184,7 @@ def score_block(rec, items, rest, hands_fn):
         rows[-1].update(extras(rec, k, hands_fn))
         prev = np.asarray(it["q"], float)
     for it in items[len(rec["items"]):]:                      # a fall ended the block: the motions after it were never played
-        rows.append({"name": it["name"], "speed": it["speed"], "d_mm": None, "score": 0.0, "note": "not played"})
+        rows.append({"name": it["name"], "speed": it["speed"], "d_mm": None, "score": 0.0, "score_log": 0.0, "note": "not played"})
     return rows
 
 
@@ -117,6 +197,8 @@ def extras(rec, k, hands_fn):
         on = np.asarray([fz[i] for i in k], float) > 1.0                                  # [n, 2] loaded
         out["foot_lifts"] = int((on[:-1] & ~on[1:]).sum())
         out["foot_unloaded_s"] = round(float((~on).any(axis=1).sum() * float(rec.get("dt", 0.02))), 2)
+        if rec.get("fh"):                                                                 # 2026-11-27: lift-offs > STEP_M = steps
+            out["steps"] = len(lift_steps(fz, rec["fh"], k))
     scd = rec.get("scd")
     if scd and scd[k[0]] is not None and scd[k[-1]] is not None:
         g = np.diff(np.asarray([scd[i] for i in k], float)) > 0                           # intervals with an arm contact above 20 N
@@ -142,23 +224,110 @@ def score_stand(rec, rest, hands_fn):
     win = [float(np.linalg.norm(pos[i:i + n] - pos[i], axis=2).max()) * 1000.0 for i in range(0, max(1, len(t) - n), max(1, n // 5))]
     k = np.arange(len(t))
     return dict({"name": "quiet stand", "dur_s": round(float(t[-1] - t[0]), 1), "d_mm": round(float(d.max()), 2), "d_end_mm": round(float(d[-1]), 2),
-                 "d_5s_worst_mm": round(max(win), 2), "score_5s": round(score_of(max(win)), 2)}, **extras(rec, k, hands_fn))
+                 "d_5s_worst_mm": round(max(win), 2), "score_5s": round(score_of(max(win)), 2),
+                 "score_log_5s": round(score_log(max(win)), 2), "score_60s": round(score_of(float(d.max())), 2),
+                 "score_log_60s": round(score_log(float(d.max())), 2)}, **extras(rec, k, hands_fn))
 
 
 def summary(rows):
     s = [r["score"] for r in rows]
+    sl = [r.get("score_log", 0.0) for r in rows]
     d = [r["d_mm"] for r in rows if r["d_mm"] is not None]
     out = {"n": len(rows), "score_mean": round(float(np.mean(s)), 2), "score_min": round(float(np.min(s)), 2),
+           "score_log_mean": round(float(np.mean(sl)), 2), "score_log_min": round(float(np.min(sl)), 2),
            "d_mm_median": round(float(np.median(d)), 2) if d else None, "d_mm_p90": round(float(np.percentile(d, 90)), 2) if d else None,
            "d_mm_max": round(float(np.max(d)), 2) if d else None,
            "perfect": int(sum(x >= 10.0 for x in s)), "zero": int(sum(x <= 0.0 for x in s)),
            "unsettled": int(sum(1 for r in rows if r.get("settled") is False)), "not_played": int(sum(1 for r in rows if r.get("note") == "not played"))}
-    for key in ("foot_lifts", "arm_hits"):                    # the hard constraints' counts over the block
+    for key in ("foot_lifts", "arm_hits", "steps"):           # the hard constraints' counts over the block
         if any(key in r for r in rows): out[key] = int(sum(r.get(key, 0) for r in rows))
     if any("arm_sag_mm" in r for r in rows): out["arm_sag_mm_max"] = max(r.get("arm_sag_mm", 0.0) for r in rows)
     tb = [r for r in rows if r.get("in_trained_box") and r["d_mm"] is not None]
     if tb and len(tb) < len(rows): out["score_mean_in_trained_box"] = round(float(np.mean([r["score"] for r in tb])), 2)
+    st = [r.get("settle_s") for r in rows if r.get("settle_s") is not None]
+    if st: out["settle_s_median"] = round(float(np.median(st)), 2)
     return out
+
+
+PUSH_STEPS_ZERO, PUSH_DIST_ZERO_M = 4, 0.5      # B4 push points (OPEN): 1 - 0.5 min(1, steps / 4) - 0.5 min(1, dist / 0.5); a fall = 0
+HO_STEPS_ZERO, HO_QUIET_FULL_S, HO_QUIET_ZERO_S, HO_LATE_S = 6, 2.0, 10.0, 10.0   # B5 handover points (OPEN) + the late-step limit
+
+
+def push_points(held, steps, dist_m):
+    """B4 (OPEN): one push in 0..1. Worked: held, 2 steps, 0.2 m -> 1 - 0.5 x 0.5 - 0.5 x 0.4 = 0.55"""
+    if not held:
+        return 0.0
+    return float(1.0 - 0.5 * min(1.0, steps / PUSH_STEPS_ZERO) - 0.5 * min(1.0, (dist_m or 0.0) / PUSH_DIST_ZERO_M))
+
+
+def handover_points(ok, steps, t_quiet):
+    """B5 (OPEN): one handover in 0..1 = 0.7 clip(1 - steps / 6) + 0.3 clip(1 - (t_quiet - 2) / 8); a fall / failed switch = 0.
+    Worked: 3 steps, the last one over 4 s after the switch -> 0.7 x 0.5 + 0.3 x 0.75 = 0.575"""
+    if not ok:
+        return 0.0
+    return float(0.7 * np.clip(1.0 - steps / HO_STEPS_ZERO, 0.0, 1.0)
+                 + 0.3 * np.clip(1.0 - (t_quiet - HO_QUIET_FULL_S) / (HO_QUIET_ZERO_S - HO_QUIET_FULL_S), 0.0, 1.0))
+
+
+def seg_hits(seg):
+    return int((seg.get("self_contact") or {}).get("hits") or 0)
+
+
+def score_pushes(rec):
+    """B4: one row per push from the commander's push metrics + the steps (lift-offs > STEP_M) of the push segment's raw frames"""
+    t = np.asarray(rec["t"], float); seg = rec.get("seg") or []
+    rows = []
+    for sg in rec["segments"]:
+        if not sg["name"].startswith("push:") or "push" not in sg:
+            continue
+        P = sg["push"]
+        idx = [i for i, n in enumerate(seg) if n == sg["name"]]
+        st = lift_steps(rec["fz"], rec["fh"], idx) if idx and rec.get("fz") else []
+        held = bool(P.get("held")) and not sg.get("fell")
+        rows.append({"name": sg["name"], "mode": P["mode"], "level": P["level"], "dir": P["dir"], "held": held, "steps": len(st),
+                     "lifts": P.get("steps"), "dist_m": P.get("dist_m"), "tilt_peak_deg": P.get("tilt_peak_deg"),
+                     "lean_first_deg": P.get("lean_first_deg"), "counter_sway_deg": P.get("counter_sway_deg"), "recovery_s": P.get("recovery_s"),
+                     "energy_J": P.get("energy_J"), "arm_hits": seg_hits(sg), "arm_peak_deg": P.get("arm_peak_deg"),
+                     "points": round(push_points(held, len(st), P.get("dist_m")), 3)})
+    n_planned = 8 * (len(rec.get("push_levels") or [0.5, 1.0, 1.5]) + 1)
+    hd = [r for r in rows if r["held"]]
+    sm = {"n": len(rows), "n_planned": n_planned, "held": len(hd), "falls": len(rec.get("falls") or []),
+          "points_mean": round(float(np.sum([r["points"] for r in rows]) / n_planned), 3),
+          "steps": int(sum(r["steps"] for r in rows)), "steps_held": int(sum(r["steps"] for r in hd)),
+          "dist_m_median_held": round(float(np.median([r["dist_m"] for r in hd])), 3) if hd else None,
+          "lean_deg_max_held": round(float(max(r["lean_first_deg"] or 0.0 for r in hd)), 2) if hd else None,
+          "tilt_deg_max_held": round(float(max(r["tilt_peak_deg"] or 0.0 for r in hd)), 2) if hd else None,
+          "energy_J": round(float(sum(r["energy_J"] or 0.0 for r in rows)), 1),
+          "arm_hits": int(sum(seg_hits(sg) for sg in rec["segments"])), "arm_hits_pushes": int(sum(r["arm_hits"] for r in rows))}
+    for mode in ("stand", "reach"):
+        m = [r for r in rows if r["mode"] == mode]
+        if m: sm[f"held_{mode}"] = sum(r["held"] for r in m); sm[f"n_{mode}"] = len(m)
+    return rows, sm
+
+
+def score_handover(rec):
+    """B5 (one variant): the steps after the switch (lift-offs > STEP_M in the 'after' segment's raw frames, timed from its first
+    frame = the switch), the time of the last one (the time to quiet), late steps (> HO_LATE_S after the switch), the final stance"""
+    t = np.asarray(rec["t"], float); seg = rec.get("seg") or []
+    idx = [i for i, n in enumerate(seg) if n == "after"]
+    aft = next((sg for sg in rec["segments"] if sg["name"] == "after"), None)
+    ok = rec.get("result") == "DONE" and not rec.get("falls") and bool(idx) and aft is not None and not aft.get("fell")
+    row = {"name": rec.get("test"), "variant": rec.get("variant"), "ok": ok, "result": rec.get("result"), "falls": len(rec.get("falls") or []),
+           "switch_wait_s": rec.get("switch_wait_s"), "arm_hits": int(sum(seg_hits(sg) for sg in rec["segments"]))}
+    if idx:
+        t0 = t[idx[0]]
+        st = lift_steps(rec["fz"], rec["fh"], idx)
+        on = [round(float(t[s[1]] - t0), 2) for s in st]; off = [round(float(t[s[2]] - t0), 2) for s in st]
+        row.update({"steps": len(st), "step_t": on, "step_apex_cm": [round(s[3] * 100, 1) for s in st],
+                    "t_quiet_s": max(off) if off else 0.0, "late_steps": sum(1 for x in on if x > HO_LATE_S),
+                    "after_s": round(float(t[idx[-1]] - t0), 2)})
+        p = np.asarray([rec["p"][i] for i in idx], float)
+        row["drift_after_mm"] = round(float(np.linalg.norm(p[-1, :2] - p[0, :2])) * 1000.0, 1)
+    if aft is not None:
+        row.update({k: aft.get(k) for k in ("sep_end", "stag_end", "toe_L", "toe_R", "yaw_change_deg", "tilt_max", "rate_peak2", "qt_jump_deg")})
+        row["swings_engine"] = (aft.get("swing") or {}).get("swings")
+    row["points"] = round(handover_points(ok, row.get("steps", 0), row.get("t_quiet_s", 0.0)), 3)
+    return [row], dict(row)
 
 
 def selftest():
@@ -216,9 +385,23 @@ def main():
     T, rec, A = json.load(open(a.targets)), json.load(open(a.record)), Arms()
     if rec["test"] == "B0":
         rows, sm = [], score_stand(rec, T["rest"], A.hands)
+    elif rec["test"] == "B4":
+        rows, sm = score_pushes(rec)
+    elif rec["test"].startswith("B5"):
+        rows, sm = score_handover(rec)
     else:
         rows = score_block(rec, T["tests"][rec["test"]], T["rest"], A.hands)
         sm = summary(rows)
+    if rec.get("t") and len(rec["t"]) > 2:
+        sm["block"] = block_extras(rec, T["rest"], A.hands)
+    if rec["test"] == "B4" or rec["test"].startswith("B5"):
+        for r in rows:
+            print(json.dumps(r)[:300])
+        print(rec["test"], rec.get("result", ""), json.dumps(sm))
+        if a.json:
+            json.dump({"test": rec["test"], "result": rec.get("result"), "balance": rec.get("balance"), "fell": rec.get("fell"), "summary": sm,
+                       "rows": rows}, open(a.json, "w"), indent=1)
+        return
     for r in rows:
         if r["d_mm"] is None:
             print(f"{r['name']:44s} {r.get('note')}: score 0"); continue
