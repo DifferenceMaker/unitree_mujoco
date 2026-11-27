@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # balance_exam_batch.sh -- the BALANCE EXAM on many policies, N lock-step rigs at a time (2026-11-27; results/BALANCE_EXAM_SPEC.md
 # section 8; the interface with the study side = balance_record_contract.md).
-#   bash tools/balance_exam_batch.sh --parallel N --tag TAG [--contact elliptic|none] [--blocks "..."] [--walk SLUG] [--targets FILE]
+#   bash tools/balance_exam_batch.sh --parallel N --tag TAG [--contact elliptic|none] [--blocks "..."] [--walk SLUG (default: CURRENT_LOCOMOTION)] [--targets FILE]
 #                                    [--payloads "0.5 1.0"] <balance slug> ...
 # Per policy: tools/balance_exam.sh on instance 60 + slot (slots 0 .. N-1, N <= 4), output OUT/<slug>/, then tools/balance_exam_report.py
 # -> OUT/record_<slug>.json -- ALWAYS, also when the run failed (then "complete": false, "error": why). OUT = logs/balance_exam/
@@ -13,7 +13,7 @@
 set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${PY:-$HOME/Projects/robot_projects/venvs/plantfit/bin/python}"
-N=1; TAG=""; CONTACT="elliptic"; BLOCKS=""; WALK="lm7t_t58w_surg"; TARGETS=""; PAYLOADS=""; POL=()
+N=1; TAG=""; CONTACT="elliptic"; BLOCKS=""; WALK=""; TARGETS=""; PAYLOADS=""; POL=()
 while [[ $# -gt 0 ]]; do case "$1" in --parallel) N="$2"; shift 2;; --tag) TAG="$2"; shift 2;; --contact) CONTACT="$2"; shift 2;;
   --blocks) BLOCKS="$2"; shift 2;; --walk) WALK="$2"; shift 2;; --targets) TARGETS="$2"; shift 2;; --payloads) PAYLOADS="$2"; shift 2;;
   -h|--help) sed -n '2,13p' "$0"; exit 0;; -*) echo "unknown argument $1"; exit 1;; *) POL+=("$1"); shift;; esac; done
@@ -33,16 +33,17 @@ if [[ "$shm" -gt 70 ]]; then
   echo ">>> /dev/shm now $(df --output=pcent /dev/shm | tail -1 | tr -d ' ')"
 fi
 STAMP="$(date +%Y-%m-%d_%H-%M-%S)"; OUT="$SIM/logs/balance_exam/${TAG}_$STAMP"; mkdir -p "$OUT"
-EX=(--contact "$CONTACT" --walk "$WALK"); [[ -n "$BLOCKS" ]] && EX+=(--blocks "$BLOCKS"); [[ -n "$TARGETS" ]] && EX+=(--targets "$TARGETS")
+# no --walk = each policy's run reads CURRENT_LOCOMOTION at its launch
+EX=(--contact "$CONTACT"); [[ -n "$WALK" ]] && EX+=(--walk "$WALK"); [[ -n "$BLOCKS" ]] && EX+=(--blocks "$BLOCKS"); [[ -n "$TARGETS" ]] && EX+=(--targets "$TARGETS")
 [[ -n "$PAYLOADS" ]] && EX+=(--payloads "$PAYLOADS")
-echo ">>> balance exam batch $TAG ($STAMP): ${#POL[@]} policies, $N rigs (instances 60..$((59 + N))), ${EX[*]} -> $OUT"
+echo ">>> balance exam batch $TAG ($STAMP): ${#POL[@]} policies, $N rigs (instances 60..$((59 + N))), ${EX[*]}, walk ${WALK:-CURRENT_LOCOMOTION = $(cat "${ASPIRED:-$HOME/Projects/robot_projects/repos/Aspired_Robot_Project-balexam}/MovementModule/policy/CURRENT_LOCOMOTION" 2>/dev/null)} -> $OUT"
 declare -A SLOT_PID
 t_batch=$(date +%s)
 
 record() {   # $1 = policy, $2 = the run's exit code (or why it did not run): the policy's record, ALWAYS
   local p="$1" rc="$2" err=()
   [[ "$rc" == "0" ]] || err=(--error "balance_exam.sh exit $rc ($(grep -a -E 'FATAL|!!' "$OUT/$p.log" 2>/dev/null | head -3 | tr '\n' ' ' | cut -c1-300))")
-  "$PY" "$SIM/tools/balance_exam_report.py" "$OUT/$p" --out "$OUT/record_$p.json" --tag "$TAG" --stamp "$STAMP" --walk "$WALK" "${err[@]}" 2>&1 | head -3 \
+  "$PY" "$SIM/tools/balance_exam_report.py" "$OUT/$p" --out "$OUT/record_$p.json" --tag "$TAG" --stamp "$STAMP" ${WALK:+--walk "$WALK"} "${err[@]}" 2>&1 | head -3 \
     || echo "!! $p: the report failed"
   if [[ ! -f "$OUT/record_$p.json" ]]; then   # the report itself failed: the contract's minimal record
     "$PY" - "$OUT/record_$p.json" "$p" "$TAG" "$STAMP" "$WALK" "report failed after balance_exam.sh exit $rc" <<'PYEOF'

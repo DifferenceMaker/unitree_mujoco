@@ -34,7 +34,8 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX = {"manip": 35, "push": 15, "handover": 10, "stand": 10, "endurance": 10, "survival": 10, "energy": 5, "torque": 5}
 MANIP = {"B1": 15, "B1w": 8, "B3": 7, "B2": 5}
-BVARS = ["fwd", "side", "turn", "comb", "b2w"]
+BVARS = ["fwd", "side", "turn", "comb", "b2w"]               # the SCORED B5 variants (the request in the step the command drops to zero)
+BVARS_HOLD = ["fwd_hold", "side_hold", "turn_hold", "comb_hold"]   # recorded only: the homing commander's 1 s hold before the request
 STAND_STEP_PEN = 2.5
 SURV_FALLS_ZERO = 4
 P_FULL_W, P_ZERO_W = 10.0, 50.0
@@ -69,7 +70,7 @@ def load(path):
 def report(run, tag=None, stamp=None, walk=None, error=None):
     S = load(os.path.join(run, "summary.json")) or {}
     bal = S.get("balance") or os.path.basename(os.path.normpath(run))
-    sc = {b: load(os.path.join(run, f"score_{b}.json")) for b in ["B0", "B1", "B1w", "B3", "B4", "B6"] + [f"B5_{v}" for v in BVARS]}
+    sc = {b: load(os.path.join(run, f"score_{b}.json")) for b in ["B0", "B1", "B1w", "B3", "B4", "B6"] + [f"B5_{v}" for v in BVARS + BVARS_HOLD]}
     pays = sorted(glob.glob(os.path.join(run, "pay*", "score_B2.json")))
     b2 = [(os.path.basename(os.path.dirname(f)), load(f)) for f in pays]
     b2 = [(k, v) for k, v in b2 if v]
@@ -171,7 +172,7 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
         if n: hits_by[b] = n
         if rx is not None:
             hits_list += sum(int(r.get("arm_hits") or 0) for r in d.get("rows", []) if rx.search(r.get("name") or ""))
-    late = sum(int((sc.get(f"B5_{x}") or {}).get("summary", {}).get("late_steps") or 0) for x in BVARS)
+    late = sum(int((sc.get(f"B5_{x}") or {}).get("summary", {}).get("late_steps") or 0) for x in BVARS + BVARS_HOLD)
 
     # ── energy, torque ──
     E = T = 0.0
@@ -201,6 +202,8 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
     b4 = (p4 or {}).get("summary") or {}
     h_ok = [(sc.get(f"B5_{x}") or {}).get("summary") for x in BVARS]
     h_ok = [h for h in h_ok if h]
+    h_hold = [h for h in ((sc.get(f"B5_{x}") or {}).get("summary") for x in BVARS_HOLD) if h]
+    pay_kg = lambda k: f"{int(k[3:]) / 100:.2f}" if k[3:].isdigit() and len(k) == 6 else f"{int(k[3:]) / 10:.2f}"   # pay025 -> 0.25 (pay05 = the 11-27 tenths)
     settle = [g(b, "settle_s_median") for b in ("B1", "B1w", "B3", "B6") if g(b, "settle_s_median") is not None]
     M.update({
         "b0_d_mm": g("B0", "d_mm"), "b0_d5_mm": g("B0", "d_5s_worst_mm"), "b0_yaw_deg": gb("B0", "yaw_drift_deg"),
@@ -223,11 +226,24 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
         "b2_score_log": mean_score("B2", "score_log_mean"),
         "b4_falls": b4.get("falls"), "b4_held_stand": b4.get("held_stand"), "b4_held_reach": b4.get("held_reach"),
         "b4_dist_m_median": b4.get("dist_m_median_held"), "b4_energy_J": b4.get("energy_J"),
-        "b5_late_steps": late, "b5_drift_after_mm_max": max((h.get("drift_after_mm") or 0.0) for h in h_ok) if h_ok else None,
+        "b5_late_steps": late,
+        "b5_hold_steps_after_switch": sum(int(h.get("steps") or 0) for h in h_hold) if h_hold else None,
+        "b5_hold_drift_after_mm_max": max((h.get("drift_after_mm") or 0.0) for h in h_hold) if h_hold else None,
+        "b5_by_variant": {h["variant"]: {k: h.get(k) for k in ("steps", "steps_wait", "switch_wait_s", "t_quiet_s", "drift_after_mm", "yaw_change_deg", "points")}
+                          for h in h_ok + h_hold},
+        "arm_hits_manip": sum(v for b, v in hits_by.items() if b != "B4"), "arm_hits_push": int(hits_by.get("B4", 0)), "b5_drift_after_mm_max": max((h.get("drift_after_mm") or 0.0) for h in h_ok) if h_ok else None,
         "b5_yaw_after_deg_max": max(abs(h.get("yaw_change_deg") or 0.0) for h in h_ok) if h_ok else None,
         "power_W": round(P, 2) if P is not None else None, "lifts_manip": sum(lift_by.values()),
         # falls: "falls" = every block BUT the pushes (survival, no_falls); a push the policy did not hold is a push fall, scored in the
         # push points only -- the walk exam's Test 2 rule (EXAM2_SPEC 11.4, exam_score.py survival / no_falls). Both are here:
+        **{f"b2_d_median_mm_{pay_kg(k)}": d["summary"].get("d_mm_median") for k, d in b2},
+        **{f"b2_score_log_{pay_kg(k)}": d["summary"].get("score_log_mean") for k, d in b2},
+        **{f"{b.lower()}_{n}_median": g(b, f"{n}_median") for b in ("B1", "B1w", "B3", "B6") for n in ("torso_mm", "chest_mm", "tilt_deg", "yaw_deg")},
+        # B0 = one stand: its 60 s numbers under the same names
+        "b0_torso_mm_median": g("B0", "torso_mm"), "b0_chest_mm_median": g("B0", "chest_mm"), "b0_tilt_deg_median": g("B0", "torso_tilt_deg"),
+        "b0_yaw_deg_median": abs(g("B0", "torso_yaw_deg")) if g("B0", "torso_yaw_deg") is not None else None,
+        **{f"{b.lower()}_{n}_p90": g(b, f"{n}_p90") for b in ("B1", "B1w", "B3", "B6") for n in ("torso_mm", "chest_mm", "tilt_deg", "yaw_deg")},
+        **{f"{b.lower()}_d_{n}_median_mm": g(b, f"d_{n}_mm_median") for b in ("B1", "B1w", "B3", "B6") for n in ("move", "hold", "hold_own")},
         "falls_push": int(b4.get("falls") or 0), "falls_all": falls + int(b4.get("falls") or 0),
         "desk_min_m": min([v for v in (gb(b, "desk_min_m") for b in sc) if v is not None] or [None]) if any(gb(b, "desk_min_m") is not None for b in sc) else None,
         "falls_by_block": falls_by, "arm_hits_by_block": hits_by, "lifts_by_block": lift_by, "torque_share_by_block": shares,

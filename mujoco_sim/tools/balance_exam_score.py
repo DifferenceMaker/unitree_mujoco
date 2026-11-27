@@ -45,6 +45,7 @@ LOADED_N = 1.0
 # the motor torque limits (N m), the sim's "tq" order = the MJCF actuator order (h1_2_comx06_armature_hand790.xml actuatorfrcrange)
 TAU_LIMIT = [200, 200, 200, 300, 60, 40, 200, 200, 200, 300, 60, 40, 200] + [40, 40, 18, 18, 19, 19, 19] * 2
 TAU_WIN_S = 10.0                       # the torque part: rms over a sliding 10 s window (an I^2 t average) / the limit
+CHEST = np.array([0.0, 0.0, 0.423])    # the point between the shoulder joints in the torso frame (the torso_link origin = the pelvis origin)
 DESK_XY = (0.35, 1.15, -0.60, 0.60)    # the desk top in the rig scene (scene_comx06_armature_hand790_desk.xml: body x 0.75, half 0.40 x 0.60)
 
 
@@ -97,6 +98,23 @@ def torque_share(tq, t):
     j = np.unravel_index(int(np.argmax(ms)), ms.shape)
     return {"share": round(float(np.sqrt(ms[j])), 4), "motor": int(j[1]), "win_s": TAU_WIN_S,
             "share_mean": round(float(np.sqrt(ms.mean(axis=0)).max()), 4)}
+
+
+def torso_numbers(p, R, k):
+    """the TORSO itself over the frames k against the first of them (recorded, not scored; operator 2026-11-27 "why not at the torso
+    too?"): torso_link origin displacement (mm; in this body it is the pelvis origin), the chest point's displacement (mm; CHEST =
+    0.42 m up the torso, where a lean shows), tilt change (deg, the angle between the torso z axes = roll / pitch) and yaw change
+    (deg, signed, the largest |.|)"""
+    o = p[k]
+    ch = p[k] + np.einsum("nij,j->ni", R[k], CHEST)
+    z = R[k][:, :, 2]
+    dR = np.einsum("ji,njk->nik", R[k[0]], R[k])
+    yaw = np.degrees(np.arctan2(dR[:, 1, 0], dR[:, 0, 0]))
+    iy = int(np.argmax(np.abs(yaw)))
+    return {"torso_mm": round(float(np.linalg.norm(o - o[0], axis=1).max()) * 1000.0, 2),
+            "chest_mm": round(float(np.linalg.norm(ch - ch[0], axis=1).max()) * 1000.0, 2),
+            "torso_tilt_deg": round(float(np.degrees(np.arccos(np.clip(z @ z[0], -1.0, 1.0))).max()), 3),
+            "torso_yaw_deg": round(float(yaw[iy]), 3)}
 
 
 def block_extras(rec, rest, hands_fn):
@@ -177,7 +195,16 @@ def score_block(rec, items, rest, hands_fn):
         late = np.where((tm >= it["move_s"]) & (sp > SETTLE_MM_S))[0]
         settle = 0.0 if len(late) == 0 else float(tm[late[-1]] - it["move_s"])
         dR = R[k[0]].T @ R[k[w]]
+        mv = (t[k] - t0) < it["move_s"]                                                    # the arm's move phase, then its hold
+        # d over the hold measured from the hold's OWN first frame (d_hold_mm keeps t0: it carries what the move left behind)
+        hk = np.where(~mv)[0]
+        d_ho = None
+        if len(hk) > 1:
+            refh = p[k[hk[0]]][None, None, :] + np.einsum("ij,nhj->nhi", R[k[hk[0]]], h[hk])
+            d_ho = round(float(np.linalg.norm(now[hk] - refh, axis=2).max(axis=1).max()) * 1000.0, 2)
         rows.append({"name": it["name"], "speed": it["speed"], "d_mm": round(float(d[w]), 2), "score": round(score_of(float(d[w])), 2),
+                     "d_move_mm": round(float(d[mv].max()), 2) if mv.any() else None, "d_hold_mm": round(float(d[~mv].max()), 2) if (~mv).any() else None,
+                     "d_hold_own_mm": d_ho,
                      "score_log": round(score_log(float(d[w])), 2),
                      "t_worst_s": round(float(t[k][w] - t0), 2), "during": "move" if t[k][w] - t0 < it["move_s"] else "hold",
                      "settle_s": round(settle, 2), "settled": bool(settle < it["hold_s"] - SETTLE_WIN_S),
@@ -185,6 +212,7 @@ def score_block(rec, items, rest, hands_fn):
                      "tilt_deg": round(float(np.degrees(np.arccos(np.clip(dR[2, 2], -1, 1)))), 3),
                      "yaw_deg": round(float(np.degrees(np.arctan2(dR[1, 0], dR[0, 0]))), 3),
                      "in_trained_box": it.get("in_trained_box")})
+        rows[-1].update(torso_numbers(p, R, k))
         rows[-1].update(extras(rec, k, hands_fn))
         prev = np.asarray(it["q"], float)
     for it in items[len(rec["items"]):]:                      # a fall ended the block: the motions after it were never played
@@ -230,7 +258,7 @@ def score_stand(rec, rest, hands_fn):
     return dict({"name": "quiet stand", "dur_s": round(float(t[-1] - t[0]), 1), "d_mm": round(float(d.max()), 2), "d_end_mm": round(float(d[-1]), 2),
                  "d_5s_worst_mm": round(max(win), 2), "score_5s": round(score_of(max(win)), 2),
                  "score_log_5s": round(score_log(max(win)), 2), "score_60s": round(score_of(float(d.max())), 2),
-                 "score_log_60s": round(score_log(float(d.max())), 2)}, **extras(rec, k, hands_fn))
+                 "score_log_60s": round(score_log(float(d.max())), 2)}, **torso_numbers(p, R, k), **extras(rec, k, hands_fn))
 
 
 def summary(rows):
@@ -250,6 +278,12 @@ def summary(rows):
     if tb and len(tb) < len(rows): out["score_mean_in_trained_box"] = round(float(np.mean([r["score"] for r in tb])), 2)
     st = [r.get("settle_s") for r in rows if r.get("settle_s") is not None]
     if st: out["settle_s_median"] = round(float(np.median(st)), 2)
+    # 2026-11-27 (operator): the hand-point distance while the arm MOVES and while it HOLDS, and the torso itself (recorded, not scored)
+    for key, name in (("d_move_mm", "d_move_mm"), ("d_hold_mm", "d_hold_mm"), ("d_hold_own_mm", "d_hold_own_mm"), ("torso_mm", "torso_mm"), ("chest_mm", "chest_mm"),
+                      ("torso_tilt_deg", "tilt_deg"), ("torso_yaw_deg", "yaw_deg")):
+        v = [abs(r[key]) for r in rows if r.get(key) is not None]
+        if v:
+            out[f"{name}_median"] = round(float(np.median(v)), 3); out[f"{name}_p90"] = round(float(np.percentile(v, 90)), 3)
     return out
 
 
@@ -316,8 +350,11 @@ def score_handover(rec):
     idx = [i for i, n in enumerate(seg) if n == "after"]
     aft = next((sg for sg in rec["segments"] if sg["name"] == "after"), None)
     ok = rec.get("result") == "DONE" and not rec.get("falls") and bool(idx) and aft is not None and not aft.get("fell")
-    row = {"name": rec.get("test"), "variant": rec.get("variant"), "ok": ok, "result": rec.get("result"), "falls": len(rec.get("falls") or []),
-           "switch_wait_s": rec.get("switch_wait_s"), "arm_hits": int(sum(seg_hits(sg) for sg in rec["segments"]))}
+    row = {"name": rec.get("test"), "variant": rec.get("variant"), "trigger": (rec.get("bho") or {}).get("trigger"), "ok": ok, "result": rec.get("result"),
+           "falls": len(rec.get("falls") or []), "switch_wait_s": rec.get("switch_wait_s"), "arm_hits": int(sum(seg_hits(sg) for sg in rec["segments"]))}
+    iw = [i for i, n in enumerate(seg) if n == "switch_wait"]
+    if iw and rec.get("fz"):
+        row["steps_wait"] = len(lift_steps(rec["fz"], rec["fh"], iw))                    # the OLD policy's steps between the request and the switch
     if idx:
         t0 = t[idx[0]]
         st = lift_steps(rec["fz"], rec["fh"], idx)

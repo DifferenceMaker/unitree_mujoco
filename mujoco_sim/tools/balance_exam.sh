@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # balance_exam.sh -- the BALANCE exam on lock-step rigs, one policy (2026-11-27; results/BALANCE_EXAM_SPEC.md).
-#   bash tools/balance_exam.sh <balance policy> [--blocks "B0 B1 B1w B2 B3 B4 B5 B6"] [--instance 60] [--tag NAME] [--walk lm7t_t58w_surg]
-#        [--start "-3 0 0"] [--targets results/balance_exam_targets_v2.json] [--contact elliptic|none|noslip|both] [--payloads "0.5 1.0"]
+#   bash tools/balance_exam.sh <balance policy> [--blocks "B0 B1 B1w B2 B3 B4 B5 B6"] [--instance 60] [--tag NAME] [--walk SLUG]
+#        [--start "-3 0 0"] [--targets results/balance_exam_targets_v2.json] [--contact elliptic|none|noslip|both] [--payloads "0.25 0.5 0.75 1.0"]
 #        [--plant results/plant_fit_cl_H.json] [--cap 1.0] [--ff 1] [--out DIR] [--b4-start "-10 0 0"]
 # Blocks: B0 quiet stand, B1 reach grid, B1w wild swings, B3 sequence, B6 endurance ("reach X Y YAW <block>" plan lines), B4 pushes
 #   ("bpush X Y YAW B4": 24 standing pushes + 8 during a held both-arm reach), B5 handover ("bho X Y YAW <v>" for v = fwd side turn comb
-#   (walk -> balance after a 4 s walk) and b2w (balance -> walk)), B2 payload (the B1 payload items with a static mass in each hand: ONE
-#   EXTRA RIG LAUNCH PER --payloads LEVEL, in OUT/pay<NN>/, after the main launch).
+#   (walk -> balance after a 4 s walk, the switch requested in the step the command drops to zero = the teleop 'p' key), the same four
+#   with "_hold" (1 s at zero first = the homing commander's arrival) and b2w (balance -> walk)), B2 payload (the B1 payload items with a
+#   static mass in each hand: ONE EXTRA RIG LAUNCH PER --payloads LEVEL, in OUT/pay<NNN>/ (hundredths of a kg), after the main launch).
 # --contact = the scene with MuJoCo's friction made stiff (tools/scene_contact.py), DEFAULT elliptic (elliptic cone + impratio 10; the
 #   stock pyramidal soft contact lets a standing foot creep: results/BALANCE_EXAM_SPEC.md section 6); none = the stock scene.
 # --plant = a fitted plant vector of tools/plant_fit_cl.py (B7, the robot-like sim), through the PATCHED COPY of the launchers exactly as
 #   tools/replay_run.sh does it; --cap = the Bridge's torque cap fraction there (the robot: 1.0). --ff 0 = the arm gravity feed-forward off.
-# --walk = the walk policy in the rig's walk slot: B5 hands over from / to it (default lm7t_t58w_surg = the robot's walk pick 2026-11-24).
+# --walk = the walk policy in the rig's walk slot: B5 hands over from / to it, and the sim's standing snapshot (every block's start) is
+#   taken under it. Default = $ASPIRED/MovementModule/policy/CURRENT_LOCOMOTION read at launch (operator 2026-11-27: "the locomotion
+#   policies may change and the balance policies have to change with them").
 # Every scene variant is a NEW file next to the stock one, passed to the sim with -s by the launcher copy (tools/r2s_launcher.py):
 #   simulate/config.yaml and the stock MJCF are never written. Order: plant -> payload (tools/scene_payload.py) -> contact.
 # Code = the worktree with the commander's balance-exam player (ASPIRED, default Aspired_Robot_Project-balexam: NOT the exam's frozen
@@ -25,8 +28,8 @@ SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; export ASPIRED="${ASPIRED:-$REPOS/Aspired_Robot_Project-balexam}"
 PY="${PY:-$HOME/Projects/robot_projects/venvs/plantfit/bin/python}"
 BAL="${1:-}"; [[ -n "$BAL" && "$BAL" != -* ]] || { sed -n '2,16p' "$0"; exit 1; }; shift
-BLOCKS="B0 B1 B1w B2 B3 B4 B5 B6"; K=60; TAG=""; WALK="lm7t_t58w_surg"; START="-3 0 0"; PLANT=""; CAP="1.0"; CONTACT="elliptic"; FF=1
-TARGETS=""; PAYLOADS="0.5 1.0"; OUT=""; B4START="-10 0 0"
+BLOCKS="B0 B1 B1w B2 B3 B4 B5 B6"; K=60; TAG=""; WALK=""; START="-3 0 0"; PLANT=""; CAP="1.0"; CONTACT="elliptic"; FF=1
+TARGETS=""; PAYLOADS="0.25 0.5 0.75 1.0"; OUT=""; B4START="-10 0 0"
 while [[ $# -gt 0 ]]; do case "$1" in --blocks) BLOCKS="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
   --walk) WALK="$2"; shift 2;; --start) START="$2"; shift 2;; --plant) PLANT="$2"; shift 2;; --cap) CAP="$2"; shift 2;; --contact) CONTACT="$2"; shift 2;;
   --ff) FF="$2"; shift 2;; --targets) TARGETS="$2"; shift 2;; --payloads) PAYLOADS="$2"; shift 2;; --out) OUT="$2"; shift 2;;
@@ -34,6 +37,9 @@ while [[ $# -gt 0 ]]; do case "$1" in --blocks) BLOCKS="$2"; shift 2;; --instanc
   *) echo "unknown argument $1"; exit 1;; esac; done
 [[ "$K" =~ ^[0-9]+$ && "$K" -ge 60 ]] || { echo "FATAL: instance $K (the balance exam runs on 60 and up)"; exit 2; }
 [[ "$CONTACT" == "none" ]] && CONTACT=""
+WALK_SRC="--walk"
+if [[ -z "$WALK" ]]; then WALK="$(tr -d '[:space:]' < "$ASPIRED/MovementModule/policy/CURRENT_LOCOMOTION" 2>/dev/null)"; WALK_SRC="CURRENT_LOCOMOTION"; fi
+[[ -n "$WALK" ]] || { echo "FATAL: no walk policy (--walk, or $ASPIRED/MovementModule/policy/CURRENT_LOCOMOTION)"; exit 2; }
 if [[ -z "$TARGETS" ]]; then TARGETS="results/balance_exam_targets_v2.json"; [[ -f "$SIM/$TARGETS" ]] || TARGETS="results/balance_exam_targets_v1.json"; fi
 [[ -f "$SIM/$TARGETS" ]] || { echo "FATAL: targets $TARGETS missing"; exit 2; }
 for p in "$WALK" "$BAL"; do [[ -f "$ASPIRED/MovementModule/policy/$p/policy.onnx" ]] || { echo "FATAL: policy '$p' is not vendored in $ASPIRED/MovementModule/policy"; exit 2; }; done
@@ -42,7 +48,7 @@ TAG="${TAG:-$BAL}"; OUT="${OUT:-$SIM/logs/balance_exam/$TAG}"; mkdir -p "$OUT"
 case "$OUT" in "$SIM"/*) ;; *) echo "FATAL: OUT must be inside $SIM (the container sees mujoco_sim at /unitree_mujoco/mujoco_sim)"; exit 2;; esac
 export LOCOSW_INSTANCE="$K"
 SFX="_$K"; JL="$SIM/logs/reach$SFX.jsonl"; RD="$SIM/logs/reach$SFX"; L="$SIM/logs/stack_locosw_latest$SFX.log"; FIFO="$SIM/logs/.sim_stdin$SFX"
-BVARS="fwd side turn comb b2w"
+BVARS="fwd side turn comb b2w fwd_hold side_hold turn_hold comb_hold"
 
 # the plant (once): its scene + rig variables
 LAUNCH="run_mujoco_homing.sh"; BASE_ENV=(); ENCW=""; SC0="scene_comx06_armature_hand790_desk.xml"
@@ -92,14 +98,14 @@ s = 40.0
 for b in sys.argv[2:]:
     if b == "B0": s += 60.0 + 12.0
     elif b == "B4": s += 3 + 24 * 7 + 8 * (mv("both:front_far") + mv("both:front_far>rest") + 9.5) + 12.0
-    elif b == "B5": s += 4 * (2 + 4 + 1 + 1 + 15 + 12.0) + (5 + 1 + 10 + 12.0)
+    elif b == "B5": s += 4 * (2 + 4 + 1 + 15 + 12.0) + 4 * (2 + 4 + 1 + 1 + 15 + 12.0) + (5 + 1 + 10 + 12.0)
     else: s += sum(i["move_s"] + i["hold_s"] for i in T[b]) + 12.0
 print(int(s))
 PYEOF
 ) || return 2
   bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; sleep 1
   rm -rf "$RD"; touch "$JL"; n0=$(wc -l < "$JL"); link0="$(readlink "$L" 2>/dev/null)"
-  echo ">>> balance exam $TAG$([[ -n "$pay" ]] && echo " payload $pay kg"): $BAL, blocks $blocks ($nb plan items), about $dur s of sim, instance $K, scene $sc, targets $TARGETS, walk $WALK"
+  echo ">>> balance exam $TAG$([[ -n "$pay" ]] && echo " payload $pay kg"): $BAL, blocks $blocks ($nb plan items), about $dur s of sim, instance $K, scene $sc, targets $TARGETS, walk $WALK ($WALK_SRC)"
   t0=$(date +%s)
   (cd "$SIM" && LOCKSTEP_DET=1 LOCKSTEP_DET_FF="$FF" HOMING_TEST_RESET=1 HOMING_PLAN_FILE="/unitree_mujoco/mujoco_sim/${o#$SIM/}/plan.txt" \
      HOMING_WALK="$WALK" HOMING_BALANCE="$BAL" LOCOSW_LOCKSTEP=1 HOMING_SEED=1 METRICS=0 env "${env[@]}" bash "$LAUNCH" > "$o/rig.log" 2>&1 &)
@@ -128,13 +134,13 @@ PYEOF
       tail -1 "$o/score_$f.txt" | cut -c1-400
     else echo "!! $f: no raw record ($(grep -a "\"test\": \"$f\"" "$o/records.jsonl" | head -c 200))"; rc=3; fi
   done; done
-  "$PY" - "$o" "$BAL" "${CONTACT:-none}" "$TARGETS" "$sc" "$pay" "$(cat "$o/wall_s")" "$WALK" "$PLANT" "$CAP" $(for b in $blocks; do block_files "$b"; done) <<'PYEOF'
+  "$PY" - "$o" "$BAL" "${CONTACT:-none}" "$TARGETS" "$sc" "$pay" "$(cat "$o/wall_s")" "$WALK" "$PLANT" "$CAP" "$WALK_SRC" $(for b in $blocks; do block_files "$b"; done) <<'PYEOF'
 import json, os, sys
-o, bal, contact, targets, scene, pay, wall, blocks = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], float(sys.argv[7]), sys.argv[11:]
-walk, plant, cap = sys.argv[8], sys.argv[9] or None, float(sys.argv[10])
+o, bal, contact, targets, scene, pay, wall, blocks = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], float(sys.argv[7]), sys.argv[12:]
+walk, plant, cap, walk_src = sys.argv[8], sys.argv[9] or None, float(sys.argv[10]), sys.argv[11]
 st = os.path.join(o, "stack.log")
 drop = sum(1 for l in open(st, errors="replace") if "no MovementModule command for policy frame" in l) if os.path.exists(st) else None
-S = {"balance": bal, "walk": walk, "plant": plant, "cap": cap if plant else None, "contact": contact, "targets": targets, "scene": scene,
+S = {"balance": bal, "walk": walk, "walk_source": walk_src, "plant": plant, "cap": cap if plant else None, "contact": contact, "targets": targets, "scene": scene,
      "payload_kg": float(pay) if pay else None, "wall_s": wall, "dropped_frames": drop, "blocks": {}}
 for b in blocks:
     f = os.path.join(o, f"score_{b}.json")
@@ -164,7 +170,7 @@ if [[ -n "${MAIN// /}" ]]; then launch_det "$OUT" "$MAIN" "" || rc=$?; fi
 if [[ $HASB2 == 1 ]]; then
   for kg in $PAYLOADS; do
     pgrep -f '[t]ools/exam[.]sh' >/dev/null && { echo "!! tools/exam.sh started: B2 at $kg kg not run"; rc=3; break; }
-    launch_det "$OUT/pay$(printf '%02d' "$("$PY" -c "print(int(round($kg * 10)))")")" "B2" "$kg" || rc=$?
+    launch_det "$OUT/pay$(printf '%03d' "$("$PY" -c "print(int(round($kg * 100)))")")" "B2" "$kg" || rc=$?
   done
 fi
 echo ">>> $OUT"; exit $rc

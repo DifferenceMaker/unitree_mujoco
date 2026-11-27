@@ -2,9 +2,9 @@
 """scene_payload.py <scene.xml> <kg> -- a PAYLOAD VARIANT of a rig scene for the balance exam's B2 (2026-11-27; results/BALANCE_EXAM_SPEC.md).
 
 Writes two new files next to the scene (never edits either):
-    unitree_robots/h1_2/<included body minus .xml>_pay<NN>.xml   the scene's robot body with a static mass in each hand
-    unitree_robots/h1_2/<scene minus .xml>_pay<NN>.xml           the scene, including that body
-and prints the scene's file name. NN = the mass in tenths of a kg (0.5 kg -> pay05, 1.0 kg -> pay10). Composable: the scene may be the
+    unitree_robots/h1_2/<included body minus .xml>_pay<NNN>.xml  the scene's robot body with a static mass in each hand
+    unitree_robots/h1_2/<scene minus .xml>_pay<NNN>.xml          the scene, including that body
+and prints the scene's file name. NNN = the mass in hundredths of a kg (0.25 kg -> pay025, 1.0 kg -> pay100). Composable: the scene may be the
 stock desk scene or a plant variant (tools/plant_variant.py); tools/scene_contact.py then takes this file (it adds an <option> only).
 
 The mass: a body "<side>_payload" under each <side>_wrist_yaw_link, PAYLOAD_X m along the hand from the wrist yaw joint (the hand's own
@@ -33,7 +33,7 @@ def main():
     scene, kg = os.path.basename(sys.argv[1]), float(sys.argv[2])
     if not 0.0 < kg <= 3.0:
         sys.exit(f"scene_payload: {kg} kg outside (0, 3]")
-    tag = f"pay{int(round(kg * 10)):02d}"
+    tag = f"pay{int(round(kg * 100)):03d}"
     s = open(os.path.join(H, scene)).read()
     inc = re.findall(r'<include file="([^"]+)"', s)
     if len(inc) != 1:
