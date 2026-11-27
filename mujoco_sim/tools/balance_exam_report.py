@@ -30,6 +30,7 @@ import json
 import math
 import os
 import re
+import statistics
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX = {"manip": 35, "push": 15, "handover": 10, "stand": 10, "endurance": 10, "survival": 10, "energy": 5, "torque": 5}
@@ -203,6 +204,9 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
     h_ok = [(sc.get(f"B5_{x}") or {}).get("summary") for x in BVARS]
     h_ok = [h for h in h_ok if h]
     h_hold = [h for h in ((sc.get(f"B5_{x}") or {}).get("summary") for x in BVARS_HOLD) if h]
+    b2_names = {r["name"] for _, d in b2 for r in d.get("rows", [])}
+    b2_zero_d = [r["d_mm"] for r in (sc.get("B1") or {}).get("rows", []) if r["name"] in b2_names and r.get("d_mm") is not None]
+    b2_zero = round(float(statistics.median(b2_zero_d)), 2) if b2_zero_d else None
     pay_kg = lambda k: f"{int(k[3:]) / 100:.2f}" if k[3:].isdigit() and len(k) == 6 else f"{int(k[3:]) / 10:.2f}"   # pay025 -> 0.25 (pay05 = the 11-27 tenths)
     settle = [g(b, "settle_s_median") for b in ("B1", "B1w", "B3", "B6") if g(b, "settle_s_median") is not None]
     M.update({
@@ -236,6 +240,7 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
         "power_W": round(P, 2) if P is not None else None, "lifts_manip": sum(lift_by.values()),
         # falls: "falls" = every block BUT the pushes (survival, no_falls); a push the policy did not hold is a push fall, scored in the
         # push points only -- the walk exam's Test 2 rule (EXAM2_SPEC 11.4, exam_score.py survival / no_falls). Both are here:
+        **({"b2_d_median_mm_0.00": b2_zero} if b2_zero is not None else {}),   # level 0 = the same motions in B1 (no payload)
         **{f"b2_d_median_mm_{pay_kg(k)}": d["summary"].get("d_mm_median") for k, d in b2},
         **{f"b2_score_log_{pay_kg(k)}": d["summary"].get("score_log_mean") for k, d in b2},
         **{f"{b.lower()}_{n}_median": g(b, f"{n}_median") for b in ("B1", "B1w", "B3", "B6") for n in ("torso_mm", "chest_mm", "tilt_deg", "yaw_deg")},
