@@ -226,9 +226,23 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
         "b5_late_steps": late, "b5_drift_after_mm_max": max((h.get("drift_after_mm") or 0.0) for h in h_ok) if h_ok else None,
         "b5_yaw_after_deg_max": max(abs(h.get("yaw_change_deg") or 0.0) for h in h_ok) if h_ok else None,
         "power_W": round(P, 2) if P is not None else None, "lifts_manip": sum(lift_by.values()),
+        # falls: "falls" = every block BUT the pushes (survival, no_falls); a push the policy did not hold is a push fall, scored in the
+        # push points only -- the walk exam's Test 2 rule (EXAM2_SPEC 11.4, exam_score.py survival / no_falls). Both are here:
+        "falls_push": int(b4.get("falls") or 0), "falls_all": falls + int(b4.get("falls") or 0),
+        "desk_min_m": min([v for v in (gb(b, "desk_min_m") for b in sc) if v is not None] or [None]) if any(gb(b, "desk_min_m") is not None for b in sc) else None,
         "falls_by_block": falls_by, "arm_hits_by_block": hits_by, "lifts_by_block": lift_by, "torque_share_by_block": shares,
     })
     cons = {"no_falls": float(falls), "no_lift_manip": float(sum(lift_by.values())), "arm_hits": float(sum(hits_by.values())), "ho_late_step": float(late)}
+    b4rows = (p4 or {}).get("rows") or []
+    pfell = [r["name"].split(":", 1)[1] for r in b4rows if not r.get("held")]
+    phits = {r["name"].split(":", 1)[1]: r["arm_hits"] for r in b4rows if r.get("arm_hits")}
+    cons_detail = {
+        "no_falls": f"{falls} falls outside the pushes {falls_by or ''}; push falls {len(pfell)} {pfell} are scored in the push points, "
+                    "not counted here and not in survival (the walk exam's Test 2 rule, EXAM2_SPEC 11.4); metrics.falls_push / falls_all",
+        "no_lift_manip": f"steps > 1.5 cm in B1 B1w B2 B3 B6: {lift_by or 0}",
+        "arm_hits": f"arm contacts > 20 N (the sim's arm self-contact: arm vs torso / pelvis / legs / the other arm; floor and desk are not "
+                    f"in it), every block, pushes included: {hits_by or 0}; in B4 per push {phits or 0}",
+        "ho_late_step": f"steps later than 10 s after a B5 switch: {late}"}
     complete = error is None and all(sc.get(b) for b in ("B0", "B1", "B1w", "B3", "B4", "B6")) and all(sc.get(f"B5_{x}") for x in BVARS) and len(b2) >= 1
     if error is None and not complete:
         error = "incomplete: " + ", ".join([b for b in ("B0", "B1", "B1w", "B3", "B4", "B6") if not sc.get(b)] + [f"B5_{x}" for x in BVARS if not sc.get(f"B5_{x}")]
@@ -245,7 +259,7 @@ def report(run, tag=None, stamp=None, walk=None, error=None):
            "score": {"total_lin": tot["lin"], "total_log": tot["log"],
                      "parts_lin": {p: parts["lin"].get(p, 0.0) for p in MAX}, "parts_log": {p: parts["log"].get(p, 0.0) for p in MAX},
                      "max": MAX, "missing": sorted(set(m.split(":")[0] if m.startswith(("handover:",)) else m for m in missing))},
-           "constraints": cons, "feasible": all(v <= 0 for v in cons.values()) and bool(complete),
+           "constraints": cons, "constraints_detail": cons_detail, "feasible": all(v <= 0 for v in cons.values()) and bool(complete),
            "metrics": M, "blocks": blocks}
     return rec
 

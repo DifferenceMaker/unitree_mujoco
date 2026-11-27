@@ -2,7 +2,7 @@
 # balance_exam.sh -- the BALANCE exam on lock-step rigs, one policy (2026-11-27; results/BALANCE_EXAM_SPEC.md).
 #   bash tools/balance_exam.sh <balance policy> [--blocks "B0 B1 B1w B2 B3 B4 B5 B6"] [--instance 60] [--tag NAME] [--walk lm7t_t58w_surg]
 #        [--start "-3 0 0"] [--targets results/balance_exam_targets_v2.json] [--contact elliptic|none|noslip|both] [--payloads "0.5 1.0"]
-#        [--plant results/plant_fit_cl_H.json] [--cap 1.0] [--ff 1] [--out DIR]
+#        [--plant results/plant_fit_cl_H.json] [--cap 1.0] [--ff 1] [--out DIR] [--b4-start "-10 0 0"]
 # Blocks: B0 quiet stand, B1 reach grid, B1w wild swings, B3 sequence, B6 endurance ("reach X Y YAW <block>" plan lines), B4 pushes
 #   ("bpush X Y YAW B4": 24 standing pushes + 8 during a held both-arm reach), B5 handover ("bho X Y YAW <v>" for v = fwd side turn comb
 #   (walk -> balance after a 4 s walk) and b2w (balance -> walk)), B2 payload (the B1 payload items with a static mass in each hand: ONE
@@ -26,10 +26,11 @@ REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; export ASPIRED="${ASPIRED
 PY="${PY:-$HOME/Projects/robot_projects/venvs/plantfit/bin/python}"
 BAL="${1:-}"; [[ -n "$BAL" && "$BAL" != -* ]] || { sed -n '2,16p' "$0"; exit 1; }; shift
 BLOCKS="B0 B1 B1w B2 B3 B4 B5 B6"; K=60; TAG=""; WALK="lm7t_t58w_surg"; START="-3 0 0"; PLANT=""; CAP="1.0"; CONTACT="elliptic"; FF=1
-TARGETS=""; PAYLOADS="0.5 1.0"; OUT=""
+TARGETS=""; PAYLOADS="0.5 1.0"; OUT=""; B4START="-10 0 0"
 while [[ $# -gt 0 ]]; do case "$1" in --blocks) BLOCKS="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
   --walk) WALK="$2"; shift 2;; --start) START="$2"; shift 2;; --plant) PLANT="$2"; shift 2;; --cap) CAP="$2"; shift 2;; --contact) CONTACT="$2"; shift 2;;
   --ff) FF="$2"; shift 2;; --targets) TARGETS="$2"; shift 2;; --payloads) PAYLOADS="$2"; shift 2;; --out) OUT="$2"; shift 2;;
+  --b4-start) B4START="$2"; shift 2;;
   *) echo "unknown argument $1"; exit 1;; esac; done
 [[ "$K" =~ ^[0-9]+$ && "$K" -ge 60 ]] || { echo "FATAL: instance $K (the balance exam runs on 60 and up)"; exit 2; }
 [[ "$CONTACT" == "none" ]] && CONTACT=""
@@ -63,7 +64,7 @@ scene_for() {   # $1 = payload kg or "" -> the scene file name (plant -> payload
 
 block_lines() {   # the plan lines of one block
   case "$1" in
-    B4) echo "bpush $START B4";;
+    B4) echo "bpush $B4START B4";;   # 10 m from the desk: the 32 pushes carry the robot up to 5.5 m (full1 / bx1, 2026-11-27)
     B5) for v in $BVARS; do echo "bho $START $v"; done;;
     *) echo "reach $START $1";;
   esac
@@ -145,13 +146,25 @@ PYEOF
   return $rc
 }
 
+launch_det() {   # launch, and ONCE more when the stack log shows a dropped lock-step frame (a run that lost a frame is not the
+  # deterministic record: 2026-11-27 bx2, a missed bring-up frame under the load of a second rig's start changed the standing snapshot)
+  local r=0 d
+  launch "$@" || r=$?
+  d=$(grep -c "no MovementModule command for policy frame" "$1/stack.log" 2>/dev/null); d=${d:-0}
+  if [[ "$d" -gt 0 ]]; then
+    echo "!! $1: $d dropped lock-step frame(s): one relaunch (the first try's stack log kept as stack_try1.log)"
+    cp "$1/stack.log" "$1/stack_try1.log"; sleep 20; r=0; launch "$@" || r=$?
+  fi
+  return $r
+}
+
 MAIN=""; HASB2=0; for b in $BLOCKS; do [[ "$b" == "B2" ]] && HASB2=1 || MAIN="$MAIN $b"; done
 rc=0
-if [[ -n "${MAIN// /}" ]]; then launch "$OUT" "$MAIN" "" || rc=$?; fi
+if [[ -n "${MAIN// /}" ]]; then launch_det "$OUT" "$MAIN" "" || rc=$?; fi
 if [[ $HASB2 == 1 ]]; then
   for kg in $PAYLOADS; do
     pgrep -f '[t]ools/exam[.]sh' >/dev/null && { echo "!! tools/exam.sh started: B2 at $kg kg not run"; rc=3; break; }
-    launch "$OUT/pay$(printf '%02d' "$("$PY" -c "print(int(round($kg * 10)))")")" "B2" "$kg" || rc=$?
+    launch_det "$OUT/pay$(printf '%02d' "$("$PY" -c "print(int(round($kg * 10)))")")" "B2" "$kg" || rc=$?
   done
 fi
 echo ">>> $OUT"; exit $rc

@@ -45,6 +45,7 @@ LOADED_N = 1.0
 # the motor torque limits (N m), the sim's "tq" order = the MJCF actuator order (h1_2_comx06_armature_hand790.xml actuatorfrcrange)
 TAU_LIMIT = [200, 200, 200, 300, 60, 40, 200, 200, 200, 300, 60, 40, 200] + [40, 40, 18, 18, 19, 19, 19] * 2
 TAU_WIN_S = 10.0                       # the torque part: rms over a sliding 10 s window (an I^2 t average) / the limit
+DESK_XY = (0.35, 1.15, -0.60, 0.60)    # the desk top in the rig scene (scene_comx06_armature_hand790_desk.xml: body x 0.75, half 0.40 x 0.60)
 
 
 def score_of(d_mm):
@@ -115,6 +116,9 @@ def block_extras(rec, rest, hands_fn):
         out["energy_J"] = round(float(en[-1] - en[0]), 1); out["power_W"] = round(out["energy_J"] / max(out["dur_s"], 1e-6), 2)
     if rec.get("tq"):
         out["torque"] = torque_share(rec["tq"], rec["t"])
+    dx = np.maximum(0.0, np.maximum(DESK_XY[0] - p[:, 0], p[:, 0] - DESK_XY[1]))
+    dy = np.maximum(0.0, np.maximum(DESK_XY[2] - p[:, 1], p[:, 1] - DESK_XY[3]))
+    out["desk_min_m"] = round(float(np.hypot(dx, dy).min()), 2)                              # the base's closest approach to the desk top
     if rec.get("fz") and rec.get("fh"):
         st = lift_steps(rec["fz"], rec["fh"], range(len(t)))
         out["steps"] = len(st); out["step_t"] = [round(float(t[s[1]] - t[0]), 2) for s in st]
