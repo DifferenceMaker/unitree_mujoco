@@ -28,6 +28,13 @@ balance stand (the robot: the median of its tab log's LEAN lines before the swit
                                          (roll, pitch) distance of the 1 s means; without: the sims' roll among themselves)
   ... --t0 85 --t1 115                   a fixed window;  --stills 90,100  PNG frames at these replay times instead of a video
 A third panel ("sim, pre-bag fit=logs/replay/<dir>") is one more label=dir argument.
+
+THE SAME VIEWPOINT AS THE FOOTAGE (2026-11-30, operator: "make it so the camera angles of real and sim are the same"):
+  --cam-json <camera.json> (tools/footage_camera.py: the webcam fitted to the floor tape, the scale from the robot's height, the robot's
+  start pose) puts each rendered panel's camera where the real camera stood RELATIVE TO THE ROBOT at --t0: the panel's own robot pose
+  at t0 (pelvis xy, heading) is the origin, the camera's eye / axes / roll / vertical fov are the footage's. The sim is rendered at the
+  footage's full aspect and cropped with the SAME window as the footage panel (--crop-x), so both show the same piece of the picture.
+  The octagon tape is drawn on the sim floor where the camera fit put it relative to the robot.
 """
 import argparse
 import math
@@ -70,6 +77,7 @@ SCENE = """
          off-centre, its border shows as speckle on the floor -->
     <light name="sun" pos="1.25 -1.75 5" dir="-0.25 0.35 -1" directional="true" castshadow="true" diffuse="0.62 0.62 0.60" specular="0.2 0.2 0.2"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane"/>
+    {extra}
   </worldbody>
 </mujoco>
 """
@@ -90,7 +98,22 @@ def gauss_smooth(y, sigma_n):
     return np.convolve(p, w, mode="valid")
 
 
-def build_model(w, h, fovy):
+def tape_xml(octagon, stripe=0.10, width=0.05):
+    """the octagon floor tape as a mocap body of red / white stripes (vertices in the robot start frame, m), and the fixed camera"""
+    g = []
+    V = np.asarray(octagon, float)
+    for k in range(len(V)):
+        a, b = V[k, :2], V[(k + 1) % len(V), :2]
+        L = float(np.linalg.norm(b - a)); n = max(1, int(round(L / stripe))); yaw = math.atan2(b[1] - a[1], b[0] - a[0])
+        for i in range(n):
+            c = a + (b - a) * (i + 0.5) / n
+            rgba = "0.85 0.12 0.12 1" if i % 2 == 0 else "0.95 0.95 0.95 1"
+            g.append(f'<geom type="box" size="{L / n / 2:.4f} {width / 2:.4f} 0.0015" pos="{c[0]:.4f} {c[1]:.4f} 0.0015" '
+                     f'euler="0 0 {math.degrees(yaw):.3f}" rgba="{rgba}" contype="0" conaffinity="0"/>')     # MJCF euler: degrees
+    return f'<body name="tape" mocap="true">{"".join(g)}</body><camera name="fixedcam" pos="0 0 2" mode="fixed"/>'
+
+
+def build_model(w, h, fovy, extra=""):
     import mujoco
     try:
         from homing_video_render import robot_xml_with_hands, ROBOT_XML   # the hand790 plant + the Inspire hand meshes (visual)
@@ -99,7 +122,7 @@ def build_model(w, h, fovy):
         print(f"[model] no hand meshes ({e}); the plain robot")
         from homing_video_render import ROBOT_XML
         child = mujoco.MjSpec.from_file(ROBOT_XML)
-    spec = mujoco.MjSpec.from_string(SCENE.format(w=w, h=h, fovy=fovy))
+    spec = mujoco.MjSpec.from_string(SCENE.format(w=w, h=h, fovy=fovy, extra=extra))
     spec.attach(child, frame=spec.worldbody.add_frame(), prefix="r_")
     m = spec.compile()
     j = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "r_floating_base_joint")
@@ -132,19 +155,49 @@ class Cam:
         return (self.w / 2 + self.k * float(v @ self.r) / z, self.h / 2 - self.k * float(v @ self.u) / z)
 
 
+class FootCam:
+    """the footage's camera placed relative to one panel's robot (cam_robot_frame of footage_camera.py) -> world eye / axes, the MuJoCo
+    camera (pos, quat: the camera looks along its -z, x right, y up) and the pinhole projection on the CROPPED panel:
+        u = s (W/2 + f (v.R) / (v.F)) - x0 s,   v = s (H/2 - f (v.U) / (v.F)),   f = (H/2) / tan(fovy / 2),  s = PH / H"""
+
+    def __init__(self, crf, x0, y0, yaw0, crop_x, PH):
+        c, s_ = math.cos(yaw0), math.sin(yaw0)
+        Rz = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])           # robot start frame -> world
+        self.eye = np.array([x0, y0, 0.0]) + Rz @ np.asarray(crf["eye"])
+        self.F, self.R, self.U = (Rz @ np.asarray(crf[k]) for k in ("forward", "right", "up"))
+        self.W, self.H, self.fovy = crf["W"], crf["H"], crf["fovy"]
+        self.f = (self.H / 2) / math.tan(math.radians(self.fovy) / 2)
+        self.s = PH / self.H
+        self.crop_x = crop_x
+        self.Wr = int(round(self.W * self.s)) // 2 * 2
+        M = np.stack([self.R, self.U, -self.F], axis=1)
+        import mujoco
+        self.quat = np.zeros(4)
+        mujoco.mju_mat2Quat(self.quat, M.flatten())
+
+    def px(self, p):
+        v = np.asarray(p) - self.eye
+        z = float(v @ self.F)
+        return (self.s * (self.W / 2 + self.f * float(v @ self.R) / z) - self.crop_x * self.s, self.s * (self.H / 2 - self.f * float(v @ self.U) / z))
+
+
 class RealVideo:
     """the camera footage of the run as a panel: "label=video:<file.mp4>@<replay t of its first frame>". Cropped about its centre to the
     panel's aspect (full height kept, so the footage's vertical field of view IS the panel's) and scaled to the panel. frame(t) reads
     sequentially for a video (ffmpeg resamples to the output rate); still(t) seeks one frame."""
 
-    def __init__(self, spec, PW, PH, fps, speed):
+    def __init__(self, spec, PW, PH, fps, speed, crop_x=None):
         path, _, off = spec.rpartition("@")
         self.path, self.off = os.path.expanduser(path), float(off)
         w, h, dur = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration",
                                     "-of", "csv=p=0", self.path], capture_output=True, text=True).stdout.strip().split(",")[:3]
+        if dur in ("N/A", ""):                                          # an .mkv (guvcview) has no stream duration: the container's
+            dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", self.path],
+                                 capture_output=True, text=True).stdout.strip()
         self.w, self.h, self.dur = int(w), int(h), float(dur)
         cw = int(round(self.h * PW / PH)) // 2 * 2
-        self.vf = f"crop={cw}:{self.h}:{(self.w - cw) // 2}:0,scale={PW}:{PH}"
+        self.crop_x = (self.w - cw) // 2 if crop_x is None or crop_x < 0 else int(min(max(crop_x, 0), self.w - cw))
+        self.vf = f"crop={cw}:{self.h}:{self.crop_x}:0,scale={PW}:{PH}"
         self.PW, self.PH, self.fps, self.speed = PW, PH, fps, speed
         self.proc, self.last = None, np.full((PH, PW, 3), 12, np.uint8)
 
@@ -229,7 +282,8 @@ def pick_window(reps, span, robot=None, segs=None, min_moving=0.3, step=0.5):
     return a0, a0 + span, sc, mean_d
 
 
-def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, robot_base=None, robot_note="", overlays=None, marks=None):
+def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, robot_base=None, robot_note="", overlays=None, marks=None,
+               footage=False):
     """the chart band as two RGB images (full, future-faded) + pixel maps: x(t), y_roll(v), y_pitch(v), the axes' pixel boxes"""
     import matplotlib
     matplotlib.use("Agg")
@@ -251,6 +305,9 @@ def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, ro
     if robot is not None:
         cap = (f"Robot: bag IMU (LEAN formula) minus its balance stand roll {robot_base[0]:+.2f} / pitch {robot_base[1]:+.2f} deg (tab LEAN "
                f"median, as replay_gap.py); sims minus their own.  {robot_note}")
+    elif footage:
+        cap = ("Robot (black): its measured lean, the 1 Hz IMU samples of the tab log (no bag).  Each trace relative to its own balance "
+               "stand before the switch (tools/replay_gap.py).  Sim panels: the camera of the footage, fitted to the floor tape.")
     else:
         cap = ("The real robot appears only as its measured lean (1 Hz IMU samples, black): no bag given, so there is no robot panel.  "
                "Each trace relative to its own balance stand before the switch (tools/replay_gap.py).")
@@ -300,6 +357,10 @@ def main():
     ap.add_argument("--fixed-cam", default="", help='"h,pitch,u,v,face": a camera fixed in the world like the real one (fixed_camera): '
                     "height m, pitch down deg, the panel pixel of the floor point under the pelvis at t0, the heading off the camera axis deg; "
                     "--fovy = the footage's vertical field of view. Each rendered panel gets it from its OWN robot pose at t0")
+    ap.add_argument("--cam-json", default="", help="tools/footage_camera.py's camera.json: every rendered panel seen from the footage's "
+                    "camera, placed relative to that panel's robot at --t0 like the real camera to the real robot (+ the floor tape)")
+    ap.add_argument("--crop-x", type=float, default=-1.0, help="the footage panel's crop window, left edge in footage px (default: "
+                    "centred); with --cam-json the sim panels are cropped the same way")
     ap.add_argument("--series-start", type=int, default=0, help="the first sim's colour index (1 = orange: a P6 panel keeps its colour "
                                                                  "when the P0 panel is left out)")
     ap.add_argument("--stills", default="", help="comma list of replay times: PNG frames next to --out, no video")
@@ -396,13 +457,18 @@ def main():
     PW = W // N
     for p in panels:
         if p["kind"] == "video":
-            p["src"] = RealVideo(p["spec"], PW, PH, a.fps, a.speed)
+            p["src"] = RealVideo(p["spec"], PW, PH, a.fps, a.speed, a.crop_x)
             t1 = min(t1, p["src"].t_end())
             print(f"[footage] {p['label']}: {p['src'].path} ({p['src'].w}x{p['src'].h}, {p['src'].dur:.1f} s), its first frame = replay t "
                   f"{p['src'].off:.2f} s, crop {p['src'].vf}")
-    m, adr, nq = build_model(PW, PH, a.fovy)
+    CJ = json.load(open(a.cam_json))["cam_robot_frame"] if a.cam_json else None
+    Wr = int(round(CJ["W"] * PH / CJ["H"])) // 2 * 2 if CJ else PW
+    m, adr, nq = build_model(max(PW, Wr), PH, CJ["fovy"] if CJ else a.fovy, tape_xml(CJ["octagon"]) if CJ else "")
     d = mujoco.MjData(m)
     renderer = mujoco.Renderer(m, height=PH, width=PW, max_geom=4000)
+    renderer_fc = mujoco.Renderer(m, height=PH, width=Wr, max_geom=4000) if CJ else None
+    cid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "fixedcam") if CJ else -1
+    crop_x = next((p["src"].crop_x for p in panels if p["kind"] == "video"), (CJ["W"] - CJ["H"] * PW / PH) / 2 if CJ else 0)
     cam = mujoco.MjvCamera(); cam.type = mujoco.mjtCamera.mjCAMERA_FREE
     opt = mujoco.MjvOption()
     li = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_LIGHT, "sun")
@@ -428,6 +494,16 @@ def main():
                                      fc[0], fc[1], fc[2], fc[3], fc[4], a.fovy, PW, PH)
             print(f"[fixed-cam] {p['label']}: eye {np.round(p['fcam'][0] - p['fcam'][1] * Cam(p['fcam'][0], *p['fcam'][1:], a.fovy, PW, PH).f, 2)} "
                   f"az {p['fcam'][2]:.1f} el {p['fcam'][3]:.1f}")
+    if CJ:
+        for p in panels:
+            if p["state"] is None:
+                continue
+            pt, sx, sy, syaw = p["path"]
+            p["footcam"] = FootCam(CJ, float(np.interp(t0, pt, sx)), float(np.interp(t0, pt, sy)), float(np.interp(t0, pt, syaw)), crop_x, PH)
+            p["tape_pose"] = (float(np.interp(t0, pt, sx)), float(np.interp(t0, pt, sy)), float(np.interp(t0, pt, syaw)))
+            fc = p["footcam"]
+            print(f"[cam-json] {p['label']}: eye {np.round(fc.eye, 2)} (the robot at t0 {t0:+.1f} s: {np.round(p['tape_pose'][:2], 2)}, "
+                  f"heading {math.degrees(p['tape_pose'][2]):+.1f} deg), fovy {fc.fovy:.1f}, sim render {fc.Wr}x{PH} cropped at x {crop_x * fc.s:.0f}")
     pos_note = ("position estimated (leg odometry)" if a.robot_pos == "legodo" else "shown in place") if R else ""
     robot_note = (f"Robot position: {'leg odometry' if a.robot_pos == 'legodo' else 'held in place'} (/dog_odom is all zero)."
                   if R else "")
@@ -447,7 +523,7 @@ def main():
         marks = {"times": p["syncs"], "color": p["hex"]}
     chart, chart_faded, xmap, ymr, ymp, boxes = make_chart(reps, [l.split(" (")[0] for l, _ in sim_pairs], t0, t1, W, Hc, robot=robot,
                                                            blocks=blocks, robot_base=R["base"] if R else None, robot_note=robot_note,
-                                                           overlays=overlays, marks=marks)
+                                                           overlays=overlays, marks=marks, footage=any(p["kind"] == "video" for p in panels))
     f_lab = ImageFont.truetype(FONT_B, 27); f_small = ImageFont.truetype(FONT, 16); f_g = ImageFont.truetype(FONT, 15)
     f_gb = ImageFont.truetype(FONT_B, 18); f_gm = ImageFont.truetype(FONT_M, 18)
     f_hdr = ImageFont.truetype(FONT, 22); f_hdr_m = ImageFont.truetype(FONT_M, 22); f_hdr_b = ImageFont.truetype(FONT_B, 22)
@@ -468,11 +544,11 @@ def main():
         i = int(np.searchsorted(rob1["rob_t"], t, side="right")) - 1
         return (None, None) if i < 0 else (float(rob1["rob_roll"][i]), float(rob1["rob_pitch"][i]))
 
-    def gauge(dr, x0, y0, rows, what="1 s"):
+    def gauge(dr, x0, y0, rows, what="1 s", alpha=228):
         """roll gauge, needle x10: 0 = up, + (right side down) = clockwise, as the robot seen from behind; ticks every 1 deg to +-3.
         rows = [(name, value or None, rgb, needle width)]: left column the numbers (what = 1 s means / now), right the dial"""
         gw, gh = 318, 124
-        dr.rounded_rectangle([x0, y0, x0 + gw, y0 + gh], radius=10, fill=(252, 252, 251, 228))
+        dr.rounded_rectangle([x0, y0, x0 + gw, y0 + gh], radius=10, fill=(252, 252, 251, alpha))
         dr.text((x0 + 12, y0 + 8), "roll", font=f_gb, fill=ink + (255,))
         dr.text((x0 + 12 + dr.textlength("roll ", font=f_gb), y0 + 10), f"({what}, needle x10)", font=f_g, fill=ink2 + (255,))
         for k, (name, v, c, wd) in enumerate(rows):
@@ -517,14 +593,25 @@ def main():
         pt, sx, sy, syaw = P["path"]
         lx, ly, yw = float(np.interp(t, pt, sx)), float(np.interp(t, pt, sy)), float(np.interp(t, pt, syaw))
         m.light_pos[li] = light0 + np.array([lx, ly, 0.0])     # the directional light's shadow box follows the robot
-        mujoco.mj_forward(m, d)
-        look, dist, az, el = (np.array([lx, ly, 0.92]), a.dist, math.degrees(yw) + a.az_off, a.el) if "fcam" not in P else P["fcam"]
-        cam.lookat[:] = look; cam.distance = dist; cam.azimuth = az; cam.elevation = el
-        renderer.update_scene(d, camera=cam, scene_option=opt)
-        img = Image.fromarray(renderer.render()).convert("RGBA")
+        if "footcam" in P:                                           # the footage's own camera (--cam-json), cropped like the footage
+            fc = P["footcam"]
+            m.cam_pos[cid] = fc.eye; m.cam_quat[cid] = fc.quat; m.cam_fovy[cid] = fc.fovy
+            tx, ty, tyaw = P["tape_pose"]
+            d.mocap_pos[0] = [tx, ty, 0.0]; d.mocap_quat[0] = [math.cos(tyaw / 2), 0.0, 0.0, math.sin(tyaw / 2)]
+            mujoco.mj_forward(m, d)
+            renderer_fc.update_scene(d, camera=cid, scene_option=opt)
+            x0 = int(round(crop_x * fc.s))
+            img = Image.fromarray(renderer_fc.render()[:, x0:x0 + PW].copy()).convert("RGBA")
+            C = fc
+        else:
+            mujoco.mj_forward(m, d)
+            look, dist, az, el = (np.array([lx, ly, 0.92]), a.dist, math.degrees(yw) + a.az_off, a.el) if "fcam" not in P else P["fcam"]
+            cam.lookat[:] = look; cam.distance = dist; cam.azimuth = az; cam.elevation = el
+            renderer.update_scene(d, camera=cam, scene_option=opt)
+            img = Image.fromarray(renderer.render()).convert("RGBA")
+            C = Cam(look, dist, az, el, a.fovy, PW, PH)
         ov = Image.new("RGBA", img.size, (0, 0, 0, 0))
         dr = ImageDraw.Draw(ov)
-        C = Cam(look, dist, az, el, a.fovy, PW, PH)
         p0 = q[0:3]; zb = quat_R(q[3:7])[:, 2]
         Lz = 1.05
         a0, a1, a2 = C.px(p0), C.px(p0 + Lz * zb), C.px(p0 + np.array([0.0, 0.0, Lz]))
@@ -535,6 +622,14 @@ def main():
             dr.line([a0, a1], fill=P["rgb"] + (255,), width=4)             # the pelvis z-axis
         dr.line([a0, a2], fill=(255, 255, 255, 235), width=2)             # the plumb line
         dr.ellipse([a0[0] - 4, a0[1] - 4, a0[0] + 4, a0[1] + 4], fill=(255, 255, 255, 255))
+        if not (0 <= a0[0] <= PW and 0 <= a0[1] <= PH):                 # the robot walked out of this (fixed) camera's picture
+            side = "left" if a0[0] < 0 else "right" if a0[0] > PW else "below"
+            msg = {"left": "‹ robot out of view", "right": "robot out of view ›", "below": "robot out of view (in front)"}[side]
+            tw_ = dr.textlength(msg, font=f_gb)
+            yy = min(max(a0[1], 70), PH - 190)
+            xx = 10 if side == "left" else PW - 22 - tw_ if side == "right" else (PW - tw_) / 2
+            dr.rounded_rectangle([xx - 6, yy - 6, xx + tw_ + 8, yy + 28], radius=8, fill=(255, 214, 90, 235))
+            dr.text((xx, yy - 2), msg, font=f_gb, fill=ink + (255,))
         # the label band: the label on one line when it fits at >= 22 px, else its head on the band's first line and its "(...)"
         # on a second, smaller one
         dr.rectangle([0, 0, PW, 50], fill=(8, 12, 18, 170))
@@ -609,10 +704,15 @@ def main():
             v_r = val_at(P["rep"], "roll", t); v_p = val_at(P["rep"], "pitch", t)
             rows = [("sim", v_r, P["rgb"], 6), ("robot", rr_, ink, 3)]
             ps = f"pitch  sim {v_p:+.2f}°" + ("" if rp_ is None else f"   robot {rp_:+.2f}°")
-        gauge(dr, 14, PH - 138, rows)
         tw = dr.textlength(ps, font=f_g)
-        dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
-        dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
+        if "footcam" in P:          # the footage's view: the robot walks in the lower left / middle -> gauge right, translucent
+            gauge(dr, PW - 14 - 318, PH - 138, rows, alpha=185)
+            dr.rounded_rectangle([12, PH - 44, 26 + tw, PH - 14], radius=8, fill=(252, 252, 251, 200))
+            dr.text((19, PH - 40), ps, font=f_g, fill=ink + (255,))
+        else:
+            gauge(dr, 14, PH - 138, rows)
+            dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
+            dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
         return np.asarray(Image.alpha_composite(img, ov).convert("RGB"))
 
     def band(t):
@@ -691,6 +791,8 @@ def main():
             print(f"[render] {k}/{nfr} ({time.time() - wall:.0f} s)", flush=True)
     ff.stdin.close(); rc = ff.wait()
     renderer.close()
+    if renderer_fc is not None:
+        renderer_fc.close()
     if rc != 0:
         print(f"ffmpeg failed rc={rc}"); return 1
     os.replace(tmp, a.out)
