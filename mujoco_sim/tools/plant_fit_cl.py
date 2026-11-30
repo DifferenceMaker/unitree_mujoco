@@ -63,6 +63,9 @@ RUNS = {
     "t28w": ("2026-11-20_165257_balance_lm7r_encup_t28w", ""),
     # 2026-11-26: the operator's stop-set runs (fresh test data; the robot walked into the safety rope at the end of some blocks)
     "1126a": ("2026-11-26_114702_balance_lm7t_t58w_surg", ""), "1126b": ("2026-11-26_115957_balance_lm7t_t58w_surg", ""),
+    # 2026-11-30 (s6 policies on the robot, cap 1.0; pc4 was off: no bags yet -> scored from the tab log, tab_features)
+    "1130t44": ("2026-11-30_090415_balance_s6_t44", ""), "1130cov": ("2026-11-30_093137_balance_s6_seed_cover", ""),
+    "1130surg": ("2026-11-30_093913_balance_s6_seed_surgical", ""),
 }
 # windows (s on the replay clock) where something outside the robot acted on it, so no sim can match: (start, end) per run.
 # 1126a (operator 2026-11-26: "the rope helped there ... take those out"): the safety rope at the end of three sideways blocks --
@@ -232,8 +235,88 @@ def robot_features(run, force=False):
     return out
 
 
-def sim_features(d, p, t_end, excl=()):
-    """the sim side of a replay dir: the recorded TRUE state -> what the robot would report (encoder offsets, the IMU's mount)"""
+def has_bag(run):
+    return os.path.isdir(os.path.join(BAGS, "bag_" + RUNS[run][0]))
+
+
+# ── the TAB-LOG robot side (2026-11-30): a run whose bag is not on this PC (pc4 off) still has its MovementModule tab log, whose
+# 1 Hz "LEAN pitch .. roll .." lines are the IMU's instantaneous attitude (main.py: the LEAN formula on the torso IMU, no filter).
+# What that allows, scored with the SAME scales / weights / cap as the bag score (so J_tab and J speak one unit):
+#     tilt   per block: the mean of the robot's samples in the block   vs the sim's mean over the block (50 Hz)
+#     sway   per block: the std of the samples at the robot's instants vs the sim's at the SAME instants (like for like: 4-10 samples)
+#     rest   the spread of the resting tilt over the stands (from tilt)
+#     trace  per robot sample t_i: the sample itself                    vs the sim's mean over (t_i - 1, t_i]  (replay_gap's pairing)
+# What it does NOT have (bag only): drift (odometry), posture (joints), stops and gait (foot FK). J_tab is therefore NOT J: on the
+# bag runs both are computed (eval --tab-too) to show how far the two agree.
+def robot_tab(run):
+    """the robot's LEAN samples on the replay clock (t = 0 at the POLICY SWITCH line), balance stand included -> dict"""
+    import re
+    import replay_align as ra
+    plan = json.load(open(plan_of(run)))
+    rx = re.compile(r"^(\d\d):(\d\d):(\d\d)\.(\d+) ")
+    S = []
+    for line in open(plan["log"], errors="replace"):
+        m, l = rx.match(line), ra.LEAN.search(line)
+        if m and l:
+            tt = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) + float("0." + m.group(4)) - plan["t_switch"]
+            S.append((tt, float(l.group(2)), float(l.group(1))))                 # t, roll, pitch (deg, as the robot reports)
+    S = np.array(S)
+    segs = plan["segments"]
+    t_cmd_end = max(s["t0"] + s["dur"] for s in segs if s["vx"] or s["vy"] or s["wz"])
+    t_end = float(min(t_cmd_end + 4.0, plan["duration"], S[-1, 0]))
+    return {"t": S[:, 0], "roll": S[:, 1], "pitch": S[:, 2], "segs": segs, "t_end": t_end}
+
+
+def tab_features(t, roll, pitch, ti, segs, t_end, robot, excl=()):
+    """the tab-log statistics (see above) of one side. (t, roll, pitch) = that side's series (robot: its LEAN samples; sim: 50 Hz),
+    ti = the ROBOT's sample instants (both sides are read at them), robot = True for the robot side (its trace value is the sample)."""
+    import replay_align as ra
+    F, rest = {}, []
+    blocks = [["balance", -6.0, -0.5, None]] + ra.blocks_of(segs)
+    at = lambda v, x: np.interp(x, t, v)
+    for i, (p, b0, b1, _) in enumerate(blocks):
+        if b1 > t_end + 1e-6:
+            break
+        still = p in ("balance", "stand")
+        a = b0 if p == "balance" else (b0 + 2.5 if still else b0 + 0.5)
+        be = b1 if still else min([xa for xa, _ in excl if b0 < xa < b1] or [b1])
+        if be - a < (1.5 if still else 1.0):
+            continue
+        tk = ti[(ti >= a) & (ti < be)]                                     # the robot's samples in the block decide the keys
+        if len(tk) < 2:
+            continue
+        k = (t >= a) & (t < be)
+        F[f"tilt|{i}|{p}|roll"], F[f"tilt|{i}|{p}|pitch"] = float(roll[k].mean()), float(pitch[k].mean())
+        if len(tk) >= 4:
+            F[f"sway|{i}|{p}|roll"], F[f"sway|{i}|{p}|pitch"] = float(np.std(at(roll, tk))), float(np.std(at(pitch, tk)))
+        if p == "stand":
+            rest.append((F[f"tilt|{i}|{p}|roll"], F[f"tilt|{i}|{p}|pitch"]))
+    if len(rest) >= 3:
+        F["rest|0|run|roll_sd"], F["rest|0|run|pitch_sd"] = (float(v) for v in np.std(np.array(rest), axis=0))
+    for j, s in enumerate(ti):
+        if s < 1.0 or s > t_end or any(xa < s and xb > s - 1.0 for xa, xb in excl):
+            continue
+        if robot:
+            vr, vp = float(np.interp(s, t, roll)), float(np.interp(s, t, pitch))
+        else:
+            k = (t > s - 1.0) & (t <= s)
+            if k.sum() < 10:
+                continue
+            vr, vp = float(roll[k].mean()), float(pitch[k].mean())
+        ph = "stand" if ra.cmd_at(segs, s - 0.5)[3] in ("stand", "balance") else "move"
+        F[f"trace|{j}|{ph}|roll"], F[f"trace|{j}|{ph}|pitch"] = vr, vp
+    return F
+
+
+def robot_tab_features(run):
+    R = robot_tab(run)
+    return {"run": run, "stamp": RUNS[run][0], "mode": "tab", "t_end": R["t_end"], "t_fall": None, "cap": cap_of(run), "ti": R["t"].tolist(),
+            "F": tab_features(R["t"], R["roll"], R["pitch"], R["t"], R["segs"], R["t_end"], True, EXCL.get(run, ()))}
+
+
+def sim_lean(d, p):
+    """a replay dir -> (t, Q_true, Q_reported, imu quat, roll, pitch, t_fall, segments, info): the recorded TRUE state and what the
+    robot would report (encoder offsets, the IMU's mount)"""
     import bag_read as br
     import replay_align as ra
     import replay_robot as rr
@@ -247,8 +330,21 @@ def sim_features(d, p, t_end, excl=()):
     roll, pitch = br.lean_of(imu)
     down = t[(t > -6.0) & ((np.abs(roll) > 20.0) | (np.abs(pitch) > 20.0) | (Qt[:, 2] < 0.55))]
     t_fall = float(down[0]) if len(down) else None
+    return t, Qt, Qr, imu, roll, pitch, t_fall, rep["plan"]["segments"], info
+
+
+def sim_features(d, p, t_end, excl=()):
+    """the sim side of a replay dir, the bag score's statistics"""
+    t, Qt, Qr, imu, roll, pitch, t_fall, segs, info = sim_lean(d, p)
     te = min(t_end, t[-1] - 0.05, (t_fall - 0.5) if t_fall is not None else np.inf)
-    return features(t, Qr, imu, Qt, rep["plan"]["segments"], te, excl), t_fall, info
+    return features(t, Qr, imu, Qt, segs, te, excl), t_fall, info
+
+
+def sim_tab_features(d, p, Rb, excl=()):
+    """the sim side of a replay dir, the tab score's statistics read at the robot's LEAN instants Rb["ti"]"""
+    t, Qt, Qr, imu, roll, pitch, t_fall, segs, info = sim_lean(d, p)
+    te = min(Rb["t_end"], t[-1] - 0.05, (t_fall - 0.5) if t_fall is not None else np.inf)
+    return tab_features(t, roll, pitch, np.asarray(Rb["ti"]), segs, te, False, excl), t_fall, info
 
 
 def distance(Fr, Fs):
@@ -283,6 +379,18 @@ def readouts(Fr, Fs):
             o[f"{q}_{nm}"] = float(np.mean(vv)) if vv else None
         bal = [v for k, v in F.items() if k.startswith("tilt|0|balance|")]
         o[f"bal_{nm}"] = bal
+        # 2026-11-30: the mean roll per walking phase relative to the balance stand (+ = right side down): "leans right / left"
+        b0 = F.get("tilt|0|balance|roll")
+        if b0 is not None and "tilt|0|balance|roll" in Fr and "tilt|0|balance|roll" in Fs:
+            side = {}
+            for ph in ("fwd", "back", "left", "right", "turnL", "turnR", "stand"):
+                vv = [v - b0 for k, v in F.items() if k.startswith("tilt|") and k.endswith(f"|{ph}|roll") and k in Fr and k in Fs]
+                if vv:
+                    side[ph] = float(np.mean(vv))
+            mv = [v - b0 for k, v in F.items() if k.startswith("tilt|") and k.endswith("|roll") and k.split("|")[2] not in ("balance", "stand")
+                  and k in Fr and k in Fs]
+            side["moving"] = float(np.mean(mv)) if mv else None
+            o[f"side_{nm}"] = side
     return o
 
 
@@ -358,6 +466,42 @@ class Rigs:
 
 
 MARGIN_PEN = 1.5      # J points for a vector whose margin replays ALL fall (per failed replay: MARGIN_PEN / their number)
+TAB_TOO = False       # eval --tab-too: a bag run also gets its tab-log score J_tab (the check of the tab score against the bag score)
+
+
+def dropped_frames(d):
+    """dropped lock-step frames of a replay (replay_run.sh copies the stack log): such a replay is not bit-identical -> rerun it"""
+    f = os.path.join(d, "stack.log")
+    return sum(1 for l in open(f, errors="replace") if "no MovementModule command for policy frame" in l) if os.path.exists(f) else 0
+
+
+def score_dir(run, d, p):
+    """one replay dir of a robot run scored against the robot: the bag score when the run's bag is on this PC, else the tab-log
+    score (J = J_tab then; "mode" says which). Pure reading: a kept replay dir can be scored again later (rescore), e.g. once the
+    bag has been copied off pc4."""
+    bag = has_bag(run)
+    Rb = robot_features(run) if bag else robot_tab_features(run)
+    o = {"mode": "bag" if bag else "tab"}
+    try:
+        dropped = dropped_frames(d)
+        if dropped:
+            o["dropped_frames"] = dropped                    # a dropped lock-step frame: the replay is not the plant's own
+        if bag:
+            Fs, t_fall, info = sim_features(d, p or {}, Rb["t_end"], EXCL.get(run, ()))
+        else:
+            Fs, t_fall, info = sim_tab_features(d, p or {}, Rb, EXCL.get(run, ()))
+        o["J"], o["parts"] = distance(Rb["F"], Fs)
+        o["_Fs"] = Fs
+        o["sim_fall"], o["seq_gaps"] = t_fall, info["seq_gaps"]
+        o.update(readouts(Rb["F"], Fs))
+        if bag and TAB_TOO:                              # the tab-log score of a bag run: how far J_tab agrees with J
+            Rt = robot_tab_features(run)
+            Ft, _, _ = sim_tab_features(d, p or {}, Rt, EXCL.get(run, ()))
+            o["J_tab"], o["parts_tab"] = distance(Rt["F"], Ft)
+            o["tab"] = {kk: v for kk, v in readouts(Rt["F"], Ft).items() if kk.startswith(("r_", "rmse_", "n_", "side_", "lean_"))}
+    except Exception as e:                               # a replay that died: the cap on everything
+        o["J"], o["parts"], o["error"] = CAP_E2, {}, repr(e)[:200]
+    return o
 
 
 def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None):
@@ -385,16 +529,8 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None):
     for run, k, d, pr, w0 in procs:
         rc = pr.wait()
         rigs.release(k)
-        Rb = robot_features(run)
         o = {"rc": rc, "wall": time.time() - w0, "instance": k}
-        try:
-            Fs, t_fall, info = sim_features(d, p or {}, Rb["t_end"], EXCL.get(run, ()))
-            o["J"], o["parts"] = distance(Rb["F"], Fs)
-            o["_Fs"] = Fs
-            o["sim_fall"], o["seq_gaps"] = t_fall, info["seq_gaps"]
-            o.update(readouts(Rb["F"], Fs))
-        except Exception as e:                                           # a replay that died: the cap on everything
-            o["J"], o["parts"], o["error"] = CAP_E2, {}, repr(e)[:200]
+        o.update(score_dir(run, d, p))
         res["runs"][run] = o
         if not keep:
             shutil.rmtree(d, ignore_errors=True)
@@ -480,8 +616,8 @@ def robot_cmd(a):
 
 def eval_cmd(a):
     os.makedirs(os.path.join(OUT, "launch"), exist_ok=True)
-    global GAP_S
-    GAP_S = a.gap
+    global GAP_S, TAB_TOO
+    GAP_S, TAB_TOO = a.gap, a.tab_too
     lo, hi = (int(v) for v in a.slots.split("-"))
     orphan_check(range(lo, hi + 1))
     rigs = Rigs(tuple(range(lo, hi + 1)))
@@ -497,7 +633,27 @@ def eval_cmd(a):
             json.dump(res, open(os.path.join(OUT, f"eval_{res['tag']}.json"), "w"), indent=1)
             print(f"[{futs[f]}] {line_of(res)}", flush=True)
             for run, o in res["runs"].items():
-                print(f"    {run}: parts {json.dumps({k: round(v, 2) for k, v in o.get('parts', {}).items()})} r_pitch {o.get('r_pitch')} bal sim {o.get('bal_sim')} robot {o.get('bal_robot')} wall {o['wall']:.0f} s")
+                print(f"    {run} [{o.get('mode')}]: parts {json.dumps({k: round(v, 2) for k, v in o.get('parts', {}).items()})} r_pitch {o.get('r_pitch')} bal sim {o.get('bal_sim')} robot {o.get('bal_robot')} wall {o['wall']:.0f} s"
+                      + (f" | J_tab {o['J_tab']:.3f} r_tab {o['tab'].get('r_roll', float('nan')):+.2f} / {o['tab'].get('r_pitch', float('nan')):+.2f}" if "J_tab" in o else "")
+                      + (f" | DROPPED FRAMES {o['dropped_frames']}" if o.get("dropped_frames") else ""))
+
+
+def rescore_cmd(a):
+    """score KEPT replay dirs again (no rig launched): logs/replay/cl_<tag><i>_<run> of an earlier `eval --keep`, the i-th --params.
+    The robot side is re-read: once a run's bag is in ~/robot_bags the bag score replaces the tab-log score (delete the cached
+    logs/plant_fit_cl/robot_<run>.json first if one exists). Identical parameters replay bit for bit, so this equals a re-run."""
+    global TAB_TOO
+    TAB_TOO = a.tab_too
+    for i, spec in enumerate(a.params.split(",")):
+        p = load_params(spec)
+        res = {"tag": f"{a.tag}{i}", "runs": {}, "params_spec": spec, "rescored": time.strftime("%F %T")}
+        for run in a.runs.split(","):
+            o = score_dir(run, os.path.join(LR, f"cl_{a.tag}{i}_{run}"), p)
+            o.pop("_Fs", None)
+            res["runs"][run] = o
+        res["J"] = res["J_nom"] = float(np.mean([o["J"] for o in res["runs"].values()]))
+        json.dump(res, open(os.path.join(OUT, f"eval_{a.tag}{i}_rescore.json"), "w"), indent=1)
+        print(f"[{spec}] {line_of(res)}  ({', '.join(r + ' ' + o['mode'] for r, o in res['runs'].items())})", flush=True)
 
 
 def search_cmd(a):
@@ -743,6 +899,9 @@ def main():
     a = sp.add_parser("eval"); a.add_argument("--params", default="stock"); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
     a.add_argument("--keep", action="store_true"); a.add_argument("--slots", default="40-51"); a.add_argument("--gap", type=float, default=8.0)
     a.add_argument("--margin-runs", default=""); a.add_argument("--margin-x", type=float, default=1.3)
+    a.add_argument("--tab-too", action="store_true", help="bag runs: also the tab-log score J_tab (how far it agrees with J)")
+    a = sp.add_parser("rescore"); a.add_argument("--params", required=True); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
+    a.add_argument("--tab-too", action="store_true")
     a = sp.add_parser("search"); a.add_argument("--tag", required=True); a.add_argument("--runs", default="1125a,surg2,cover,t58")
     a.add_argument("--base", default="v1mot"); a.add_argument("--seeds", default=""); a.add_argument("--fix", default=""); a.add_argument("--par", type=int, default=3)
     a.add_argument("--free", default="", help="only these parameters move (default: all of SPACE minus --fix)")
@@ -759,7 +918,7 @@ def main():
     a.add_argument("--lam", type=float, default=1.0); a.add_argument("--maxstep", type=float, default=0.25); a.add_argument("--until", default="06:15")
     a.add_argument("--slots", default="52-59"); a.add_argument("--gap", type=float, default=8.0)
     args = ap.parse_args()
-    {"robot": robot_cmd, "eval": eval_cmd, "search": search_cmd, "show": show_cmd, "lm": lm_cmd, "scan": scan_cmd}[args.cmd](args)
+    {"robot": robot_cmd, "eval": eval_cmd, "rescore": rescore_cmd, "search": search_cmd, "show": show_cmd, "lm": lm_cmd, "scan": scan_cmd}[args.cmd](args)
 
 
 if __name__ == "__main__":

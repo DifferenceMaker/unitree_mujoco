@@ -92,6 +92,10 @@ print(f">>> record: {r.get('result')}  t {r.get('t_total')} s  falls {[(f.get('s
 PY
 else echo "!! no record within $TO s"; rc=3; fi
 [[ -n "$REC_PID" ]] && { kill -INT "$REC_PID" 2>/dev/null; sleep 1; }
+# the stack log next to the replay (2026-11-30): a dropped lock-step frame makes the replay not bit-identical -> rerun it
+cp "$L" "$OUT/stack.log" 2>/dev/null
+DROP=$(grep -c "no MovementModule command for policy frame" "$OUT/stack.log" 2>/dev/null); DROP=${DROP:-0}
+[[ "$DROP" -gt 0 ]] && echo "!! $DROP dropped lock-step frame(s) in this replay (stack.log): it is not the plant's own run, rerun it"
 bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1
 cp "$PLAN" "$OUT/replay_plan.json"; echo "$ENCW" > "$OUT/enc.txt"; echo "$ENC" > "$OUT/enc_label.txt"
 echo ">>> $OUT"; exit $rc
