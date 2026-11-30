@@ -1324,11 +1324,12 @@ def score_e3(handover, ladders, pushes, homing, enc=None, n_homing=10, cal=None,
 # The base's ladder-top "stops" row moves to the new quality "between" (commands). Exam #3's zero-weight rows (E4_DROP) are not rows here;
 # the height-drop / peak-tilt thresholds keep working as hard fails (hard_fails, unchanged).
 # Worked: the 60 s stand's base drift row, v4 weight 1.25 x 0.5 = 0.625 -> 0.5 in Exam #4; s 0.88 -> 0.44 points.
-E4_SCORE_VERSION = 10     # meta.score.version of an Exam #4 record (Exam #3 rev 3 = 7; the first Exam #4 proposal's code path = 8, never run;
-#                           rev 2 = 9: the s7 anchor of commit 4a2b064f, replaced; rev 3 = 10)
-E4_REV = 3                # meta.score.e4.rev = meta.exam4.rev: the Exam #4 design revision (1 = the rejected first proposal, 2 = 2026-11-30 evening,
+E4_SCORE_VERSION = 11     # meta.score.version of an Exam #4 record (Exam #3 rev 3 = 7; the first Exam #4 proposal's code path = 8, never run;
+#                           rev 2 = 9: the anchor of AIL commit 4a2b064f; rev 3 = 10: the anchor of 060a152e; rev 4 = 11)
+E4_REV = 4                # meta.score.e4.rev = meta.exam4.rev: the Exam #4 design revision (1 = the rejected first proposal, 2 = 2026-11-30 evening,
 #                           3 = 2026-11-30 late: the lean rows from TRUE upright, the stance against the policy's own clean stand, the forward
-#                           reference of Test 7 run three times and read as their median)
+#                           reference of Test 7 run three times and read as their median; 4 = 2026-11-30 evening: + stand_roll_deg (1.5, the
+#                           stands' roll from upright), the coarse stand-lift ramps re-set from the rig numbers; offline, no new rig output)
 E4_STOP_W = 4.0           # s: the window after the command drops to zero (= the ladder's 4 s stop, HOMING_LADDER_STOP_S, and Test 7's stop)
 E4_STANCE_REF = "stand"   # rev 3: the rest stance after a stop is compared with the policy's OWN clean 60 s stand in the same world (its mean
 #                           separation / stagger), not with the training's nominal 0.32 / 0: in n3best every clean stand is already 0.20-0.25 m
@@ -1365,10 +1366,11 @@ E4_MOVE = {"stops": ("stability", "between", 4.0)}   # base row key -> (its v4 q
 E4_ITEMS = (
     ("stability", "ladders", "walk_roll_dev_deg", "walking roll from upright: mean over the vx + wz rungs of mean |true roll| (steady window)", "deg", 0.5, 2.75, 1.0, "rig 11-30 rev 3, n3best x 7 policies: 1.11-2.30; g = rocking alone about upright (roll sd 0.37-0.56), b = 1.2 x the worst"),
     ("stability", "ladders", "walk_pitch_dev_deg", "walking pitch from upright: mean over every rung of mean |true pitch| (steady window)", "deg", 0.5, 2.0, 1.0, "rig 11-30 rev 3, n3best x 7 policies: 0.94-1.73; g = rocking alone (pitch sd ~0.6), b = 1.15 x the worst"),
-    ("stability", "ladders", "stand_lifts_coarse", "60 s stand: foot lifts, coarse ramp", "", 3.0, 23.0, 0.5, "decision (s6 penalty limit -> cap)"),
-    ("stability", "ladders", "wstand_lifts_coarse", "120 s stand after walking: foot lifts, coarse ramp", "", 9.0, 29.0, 0.5, "decision (s6 penalty limit -> cap)"),
+    ("stability", "ladders", "stand_lifts_coarse", "60 s stand: foot lifts, coarse ramp", "", 3.0, 22.0, 0.5, "rig 11-30 rev 4, n3best x 7 policies: 4-18 lifts; g = the decided 3, b = 1.2 x the worst (was the s6 cap 23)"),
+    ("stability", "ladders", "wstand_lifts_coarse", "120 s stand after walking: foot lifts, coarse ramp", "", 9.0, 47.0, 0.5, "rig 11-30 rev 4, n3best x 7 policies: 20-39 lifts; g = the decided 9, b = 1.2 x the worst (29 gave 0 to the parent at 27)"),
     ("stability", "ladders", "stand_sway", "60 s stand: lateral sway = std of the true lateral velocity", "m/s", 0.020, 0.070, 0.5, "decision (s6 penalty limit -> cap)"),
     ("stability", "ladders", "wstand_sway", "120 s stand after walking: lateral sway = std of the true lateral velocity", "m/s", 0.025, 0.075, 0.5, "decision (s6 penalty limit -> cap)"),
+    ("stability", "ladders", "stand_roll_deg", "stand roll from upright: the mean of the 60 s and the 120 s stand's mean |true roll| (rev 4)", "deg", 0.5, 3.0, 1.5, "decision 2026-11-30 (rig rev 3: 15 policies 0.63-2.65; 3.0 = 1.13 x the worst robot-tested 2.65)"),
     ("gait", "ladders", "vy_roll_deg", "roll under sideways commands: mean over the vy rungs |vy| >= 0.20 of mean |true roll| (steady window)", "deg", 0.5, 2.0, 3.0, "rig 11-30 rev 3, n3best x 7 policies: 0.60-1.64; g = rocking alone, b = 1.2 x the worst"),
     ("gait", "ladders", "walk_drift_mm_s", "straight-walk sideways drift: |mean v_y| walking forward at 0.30 m/s (the vx +0.30 rung + the 10 s walk)", "mm/s", 10.0, 200.0, 3.0, "rig 11-30, n3best x 7 policies: 45-172 (all to the right); g = the drift noise (rung + walk vs P0: median 3.9, p90 10.4 mm/s), b = 1.15 x the worst"),
     ("gait", "all", "arm_hits_walk", "arm hits while walking: ladder + handover segments with arm self-contact", "", 0.0, 5.0, 1.0, "decision (s6: 2 per hit, cap 10)"),
@@ -1703,6 +1705,15 @@ def e4_values(handover, L, pushes, homing, A, tops):
         V[f"{key}_lifts_coarse"] = sum(s["lifts"]) if s.get("lifts") else None
         x = s.get("v_true_std")
         V[f"{key}_sway"] = round(float(x[1]), 5) if x and len(x) > 1 and x[1] is not None else None
+    # rev 4 (2026-11-30): the stands' roll from TRUE upright = the mean of the two stands' lean.roll_abs (mean |roll| at 50 Hz over the whole
+    # stand); a stand that fell / hard-failed = E4_FALL dev_deg; no lean block (a record without the "s7" line) = None
+    sr2 = [segs.get("stand"), segs.get("walk_stand")]
+    if segs and all(x is not None for x in sr2):
+        rv = [E4_FALL["dev_deg"] if x.get("fell") else (x.get("lean") or {}).get("roll_abs") for x in sr2]
+        V["stand_roll_deg"] = None if None in rv else round(sum(rv) / 2.0, 3)
+        D["stand_roll"] = {"stand": rv[0], "walk_stand": rv[1]}
+    else:
+        V["stand_roll_deg"] = E4_FALL["dev_deg"] if segs and (L or {}).get("falls") else None
     hs = list((L or {}).get("segments") or []) + [s for h in handover or [] for s in (h or {}).get("segments") or []]   # s6 / constraints.py
     V["arm_hits_walk"] = sum(1 for s in hs if (s.get("self_contact") or {}).get("dur_s", 0) > 0) if any("self_contact" in s for s in hs) else None
     scs = list(_self_contacts([handover, L, pushes, homing, A]))

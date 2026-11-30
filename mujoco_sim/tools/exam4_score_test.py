@@ -2,16 +2,17 @@
 """exam4_score_test.py -- offline tests of tools/exam_score.py score_e4 (Exam #4, EXAM2_SPEC section 18) on SYNTHETIC records: no rig,
 no stored record needed. Run: python3 tools/exam4_score_test.py  (exit 0 = every check passes).
 
-1. the table: the new rows total N = 20, the base scale (100 - N) / 100 = 0.80, the eight quality totals sum to 100 and equal the sum of
+1. the table: the new rows total N = 21.5, the base scale (100 - N) / 100 = 0.785, the eight quality totals sum to 100 and equal the sum of
    the row weights per quality of a scored record; score = the sum of the parts
-2. the base rows = 0.80 x their Exam #2 v4 weight (score_v4 on the rev-3 ladder), the same ramp value s, pts = w x s; Exam #3's
+2. the base rows = 0.785 x their Exam #2 v4 weight (score_v4 on the rev-3 ladder), the same ramp value s, pts = w x s; Exam #3's
    zero-weight rows are absent; the ladder-top stops row sits in "between"
 3. a missing item scores 0, is named in e4.missing and makes the record incomplete ("rows")
 4. the completeness checks fire: a Test 7 stop absent without a fall (stops), another Test 7 table (ab_table), an extra ladder rung
    (ladder), the plant world without / with wrong offsets and a stock record with offsets (plant_offsets); and do NOT fire on a stop
    that was never reached because its Test 7 item fell (scored as the worst value instead)
 5. the worked numbers of section 18: the stance error against the policy's own clean stand, the drift, the upright lean rows, the
-   forward reference = the median of its three runs, a Test 7 hard fail = a fall (ab_no_falls); version 10 / e4 rev 3"""
+   forward reference = the median of its three runs, a Test 7 hard fail = a fall (ab_no_falls), the stands' roll from upright (rev 4) and a
+   fallen stand = the worst; version 11 / e4 rev 4"""
 import copy
 import importlib.util
 import json
@@ -45,7 +46,7 @@ def synth(plant=True):
     stand, Test 7's table with every B measured, the plant's offsets in effect (plant=True) or the stock world"""
     tops = E.ladder_tops(3)
     stand = seg("stand", (0, 0, 0), 60.0, n_steady=2925, lifts=[1, 1], v_true=[0.0, 0.0, 0.0], v_true_std=[0.01, 0.015, 0.01], drift_xy=0.01,
-                yaw_change_deg=0.5, lean={"roll_mean": 2.0, "pitch_mean": -1.0}, sep_mean=0.2272, stagger_mean=-0.010)
+                yaw_change_deg=0.5, lean={"roll_mean": 2.0, "pitch_mean": -1.0, "roll_abs": 2.0}, sep_mean=0.2272, stagger_mean=-0.010)
     L = [seg("bal_settle", (0, 0, 0), 5.0), stand]
     for ax, i in (("vx", 0), ("vy", 1), ("wz", 2)):
         for sg in (1, -1):
@@ -59,7 +60,8 @@ def synth(plant=True):
             L.append(seg("stop", (0, 0, 0), 4.0, lifts=[1, 1], lift_t=[0.4, 0.9, 4.5], sep_end=0.2672, stag_end=-0.039, stop={"settle_s": 1.0, "steps": 2,
                          "resid_m": 0.01, "overshoot_m": 0.1, "overshoot_deg": 3.0}))
     L.append(seg("walk_pre", (0.3, 0, 0), 10.0, n_steady=425, v_true=[0.28, -0.0124, 0.0], lifts=[10, 10]))
-    L.append(seg("walk_stand", (0, 0, 0), 120.0, n_steady=5925, lifts=[2, 2], lift_t=[0.5, 1.0, 30.0, 60.0], v_true=[0, 0, 0], v_true_std=[0.01, 0.02, 0.01]))
+    L.append(seg("walk_stand", (0, 0, 0), 120.0, n_steady=5925, lifts=[2, 2], lift_t=[0.5, 1.0, 30.0, 60.0], v_true=[0, 0, 0], v_true_std=[0.01, 0.02, 0.01],
+                 lean={"roll_mean": 1.0, "roll_abs": 1.1}))
     for s in L:   # vx +0.30: the drift's worked example
         if s["name"] == "vx+0.30": s["v_true"] = [0.27, -0.0021, 0.0]
     rows = {"cols": ["t", "seg", "sep", "stag"], "rows": [[200.0 + 0.2 * k, "walk_stand", 0.31, 0.01] for k in range(30)]}
@@ -96,13 +98,13 @@ def row(sc, key):
 
 def main():
     # 1. the table
-    ok(abs(E.E4_NEW_POINTS - 20.0) < 1e-9 and abs(E.E4_BASE_SCALE - 0.80) < 1e-9, f"N = {E.E4_NEW_POINTS}, base scale {E.E4_BASE_SCALE}")
+    ok(abs(E.E4_NEW_POINTS - 21.5) < 1e-9 and abs(E.E4_BASE_SCALE - 0.785) < 1e-9, f"N = {E.E4_NEW_POINTS}, base scale {E.E4_BASE_SCALE}")
     ok(abs(sum(E.E4_QUALITIES.values()) - 100.0) < 1e-6, f"the quality totals sum to 100: {E.E4_QUALITIES}")
-    want = {"survival": 8.0, "stability": 24.8, "tracking": 16.0, "gait": 16.0, "energy": 8.0, "pushes": 8.0, "homing": 8.0, "between": 11.2}
-    ok(all(abs(E.E4_QUALITIES[q] - v) < 1e-6 for q, v in want.items()) and set(E.E4_QUALITIES) == set(want), "the eight totals of the 2026-11-30 table")
+    want = {"survival": 7.85, "stability": 25.91, "tracking": 15.7, "gait": 15.85, "energy": 7.85, "pushes": 7.85, "homing": 7.85, "between": 11.14}
+    ok(all(abs(E.E4_QUALITIES[q] - v) < 1e-6 for q, v in want.items()) and set(E.E4_QUALITIES) == set(want), f"the eight totals of the rev-4 table: {want}")
     r = synth()
     sc = score(r)
-    ok(sc["version"] == 10 and sc["exam"] == 4 and sc["e4"]["rev"] == 3, f"version {sc['version']}, exam {sc['exam']}, e4.rev {sc['e4']['rev']}")
+    ok(sc["version"] == 11 and sc["exam"] == 4 and sc["e4"]["rev"] == 4, f"version {sc['version']}, exam {sc['exam']}, e4.rev {sc['e4']['rev']}")
     for q, tot in E.E4_QUALITIES.items():
         wq = sum(m["w"] for m in sc["metrics"] if m["quality"] == q)
         ok(abs(wq - tot) < 1e-3, f"quality {q}: the row weights sum to {wq:.4f} = {tot}")
@@ -115,12 +117,17 @@ def main():
     base = [m for m in sc["metrics"] if "w_v4" in m]
     ok(len(base) == len(v4r) - len(E.E4_DROP), f"{len(base)} base rows = the {len(v4r)} v4 rows minus the {len(E.E4_DROP)} zero-weight rows")
     ok(all(k not in {m['key'] for m in sc['metrics']} for k in E.E4_DROP), f"Exam #3's zero-weight rows absent: {E.E4_DROP}")
-    bad = [m["key"] for m in base if abs(m["w"] - round(0.8 * v4r[m["key"]]["w"], 4)) > 1e-9 or m["w_v4"] != v4r[m["key"]]["w"] or m["s"] != v4r[m["key"]]["s"]
+    bad = [m["key"] for m in base if abs(m["w"] - round(0.785 * v4r[m["key"]]["w"], 4)) > 1e-9 or m["w_v4"] != v4r[m["key"]]["w"] or m["s"] != v4r[m["key"]]["s"]
            or abs(m["pts"] - round(m["w"] * m["s"], 3)) > 1e-9]
-    ok(not bad, f"every base row: w = 0.80 x its v4 weight, the same s, pts = w x s ({bad or 'all'})")
-    ok(abs(sum(m["w"] for m in base) - 80.0) < 1e-6, f"the base weights sum to {sum(m['w'] for m in base):.4f} = 80")
-    ok(abs(sum(m["pts"] for m in base) - 0.8 * sum(m["pts"] for m in v4["metrics"])) < 0.01, "the base points = 0.80 x the v4 points")
-    ok(row(sc, "stops")["quality"] == "between" and abs(row(sc, "stops")["w"] - 3.2) < 1e-9, "the ladder-top stops row: 3.2 points in 'between'")
+    ok(not bad, f"every base row: w = 0.785 x its v4 weight, the same s, pts = w x s ({bad or 'all'})")
+    ok(abs(sum(m["w"] for m in base) - 78.5) < 1e-3, f"the base weights sum to {sum(m['w'] for m in base):.4f} = 78.5")
+    ok(abs(sum(m["pts"] for m in base) - 0.785 * sum(m["pts"] for m in v4["metrics"])) < 0.01, "the base points = 0.785 x the v4 points")
+    ok(row(sc, "stops")["quality"] == "between" and abs(row(sc, "stops")["w"] - 3.14) < 1e-9, "the ladder-top stops row: 3.14 points in 'between'")
+    sr_ = row(sc, "stand_roll_deg")
+    ok(sr_["value"] == 1.55 and sr_["quality"] == "stability" and sr_["w"] == 1.5 and abs(sr_["pts"] - round(1.5 * (3.0 - 1.55) / 2.5, 3)) < 1e-9,
+       f"stand roll from upright: (2.0 + 1.1) / 2 = 1.55 deg -> 1.5 x (3.0 - 1.55) / 2.5 = {sr_['pts']} points")
+    r6 = synth(); r6["ladders"]["segments"][-1]["fell"] = True
+    ok(row(score(r6), "stand_roll_deg")["value"] == (2.0 + E.E4_FALL["dev_deg"]) / 2, "a 120 s stand that fell -> its roll counts as the worst (30 deg)")
     # 3. a missing item
     r3 = synth()
     for s in r3["ladders"]["segments"]:
@@ -129,7 +136,7 @@ def main():
     s3b = score(r3b)
     ok("stop_stance_err_cm" in s3b["e4"]["missing"] and not s3b["complete"], "no clean-stand stance to compare with -> the stance row is not measured, the record incomplete")
     s3 = score(r3)
-    ok(set(s3["e4"]["missing"]) == {"vy_roll_deg", "walk_roll_dev_deg", "walk_pitch_dev_deg"}, f"no lean block -> missing {s3['e4']['missing']}")
+    ok(set(s3["e4"]["missing"]) == {"vy_roll_deg", "walk_roll_dev_deg", "walk_pitch_dev_deg", "stand_roll_deg"}, f"no lean block -> missing {s3['e4']['missing']}")
     ok(all(row(s3, k)["pts"] == 0.0 and row(s3, k)["value"] is None for k in s3["e4"]["missing"]), "each missing item scores 0 (value None)")
     ok(not s3["complete"] and any(x.startswith("rows:") for x in s3["incomplete"]), f"... and the record is incomplete: {s3['incomplete']}")
     # 4. the completeness checks
