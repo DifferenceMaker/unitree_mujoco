@@ -1324,11 +1324,15 @@ def score_e3(handover, ladders, pushes, homing, enc=None, n_homing=10, cal=None,
 # The base's ladder-top "stops" row moves to the new quality "between" (commands). Exam #3's zero-weight rows (E4_DROP) are not rows here;
 # the height-drop / peak-tilt thresholds keep working as hard fails (hard_fails, unchanged).
 # Worked: the 60 s stand's base drift row, v4 weight 1.25 x 0.5 = 0.625 -> 0.5 in Exam #4; s 0.88 -> 0.44 points.
-E4_SCORE_VERSION = 9      # meta.score.version of an Exam #4 record (Exam #3 rev 3 = 7; the first Exam #4 proposal's scorer wrote 8, no record exists)
-E4_REV = 2                # meta.score.e4.rev = meta.exam4.rev: the Exam #4 design revision (1 = the rejected first proposal, 2 = 2026-11-30 evening)
+E4_SCORE_VERSION = 10     # meta.score.version of an Exam #4 record (Exam #3 rev 3 = 7; the first Exam #4 proposal's code path = 8, never run;
+#                           rev 2 = 9: the s7 anchor of commit 4a2b064f, replaced; rev 3 = 10)
+E4_REV = 3                # meta.score.e4.rev = meta.exam4.rev: the Exam #4 design revision (1 = the rejected first proposal, 2 = 2026-11-30 evening,
+#                           3 = 2026-11-30 late: the lean rows from TRUE upright, the stance against the policy's own clean stand, the forward
+#                           reference of Test 7 run three times and read as their median)
 E4_STOP_W = 4.0           # s: the window after the command drops to zero (= the ladder's 4 s stop, HOMING_LADDER_STOP_S, and Test 7's stop)
-E4_NOMINAL_SEP = 0.32     # m: the nominal stance's foot separation = 2 x 0.16 (foot_stance_tracking nominal_stand [0.01, +-0.16], ankle_roll_link)
-E4_NOMINAL_STAG = 0.0     # m: both nominal feet at x 0.01 -> no fore-aft stagger
+E4_STANCE_REF = "stand"   # rev 3: the rest stance after a stop is compared with the policy's OWN clean 60 s stand in the same world (its mean
+#                           separation / stagger), not with the training's nominal 0.32 / 0: in n3best every clean stand is already 0.20-0.25 m
+#                           wide (the plant's encoder offsets: the policy holds the stance it perceives), in the stock world 0.26 m
 E4_VY_ROLL_MIN = 0.20     # m/s: vy_roll reads the vy rungs from this |vy| on (rev 3: +-0.20, +-0.25, +-0.30 = 6 rungs)
 E4_DRIFT_SEGS = ("vx+0.30", "walk_pre")   # straight forward at 0.30 m/s: the ladder's rung (2.5 s steady window) + the 10 s walk before the
 #                                           120 s stand (8.5 s): 11 s of walking in every world (on 457 stored rev-3 records the n-weighted mean
@@ -1340,7 +1344,10 @@ E4_FALL = {"steps": 10, "err_cm": 30.0, "dev_cm": 50.0, "roll_deg": 30.0, "along
            "vy_mm_s": 100.0, "lifts": 100, "sway": 1.0}   # a stop / pair / rung / stand that fell, hard-failed or was not reached after a fall
 # Test 7 (the ONE place: exam.sh writes the commander's plan line from ab_plan_line()). Refs = B from a clean settled stand; pairs (A -> B).
 E4_AB_TIMING = {"settle": 4.0, "a": 4.0, "stop": 4.0, "b": 2.5, "meas": 2.0}   # s: after the reset / A / the stop / B / B's measured start
-E4_AB_REFS = (("rfwd", (0.30, 0.0, 0.0)), ("rback", (-0.20, 0.0, 0.0)), ("rleft", (0.0, 0.20, 0.0)), ("rright", (0.0, -0.20, 0.0)))
+E4_AB_REFS = (("rfwd", (0.30, 0.0, 0.0), None), ("rfwd2", (0.30, 0.0, 0.0), 4.5), ("rfwd3", (0.30, 0.0, 0.0), 5.0),   # (id, B, settle s; None = 4.0)
+              ("rback", (-0.20, 0.0, 0.0), None), ("rleft", (0.0, 0.20, 0.0), None), ("rright", (0.0, -0.20, 0.0), None))
+E4_AB_REF_REPEATS = {"rfwd": ("rfwd", "rfwd2", "rfwd3")}   # rev 3: 7 of the 10 pairs end in the forward B -> its reference = the MEDIAN of three
+#                                                            runs that differ only in the settle before them (4.0 / 4.5 / 5.0 s), per quantity
 E4_AB_PAIRS = (("p01", (0.0, 0.20, 0.0), "rfwd"), ("p02", (0.0, -0.20, 0.0), "rfwd"),      # sideways -> forward
                ("p03", (0.0, 0.20, 0.0), "rright"), ("p04", (0.0, -0.20, 0.0), "rleft"),   # sideways -> the other side
                ("p05", (0.30, 0.0, 0.0), "rback"), ("p06", (-0.20, 0.0, 0.0), "rfwd"),     # forward -> back, back -> forward
@@ -1353,25 +1360,26 @@ E4_MOVE = {"stops": ("stability", "between", 4.0)}   # base row key -> (its v4 q
 # THE NEW ROWS -- every weight and ramp end in this ONE table (a change is one line). (quality, test, key, label, unit, g, b, w, basis of g / b)
 # ramp(x, g, b) = min(max((b - x) / (b - g), 0), 1): full points at g, none at b. Weights: decision 2026-11-30. Ramp ends: "decision" = given
 # with the weights; "rig 11-30" = re-set from the plant-world (n3best) numbers of the seven robot-tested policies (section 18.3): g = the
-# row's floor (walking rocking alone, the drift noise) or the decided g, b = ~1.2 x the worst non-outlier value of the seven, rounded.
+# row's floor (walking rocking alone, the drift noise, the stand's repeatability) or the decided g, b = ~1.2 x the worst non-outlier value of
+# the seven, rounded; "rev 3" = the rows whose definition changed in rev 3, re-set from the rev-3 rig run.
 E4_ITEMS = (
-    ("stability", "ladders", "walk_roll_dev_deg", "walking roll deviation: mean over the vx + wz rungs of mean |roll - the 60 s stand's roll| (steady window)", "deg", 0.5, 2.5, 1.0, "rig 11-30, n3best x 7 policies: 0.71-2.27; g = rocking alone (roll sd 0.37-0.56), b = 1.1 x the worst"),
-    ("stability", "ladders", "walk_pitch_dev_deg", "walking pitch deviation: mean over every rung of mean |pitch - the 60 s stand's pitch| (steady window)", "deg", 0.5, 2.0, 1.0, "rig 11-30, n3best x 7 policies: 0.72-1.61; g = rocking alone (pitch sd ~0.6), b = 1.25 x the worst"),
+    ("stability", "ladders", "walk_roll_dev_deg", "walking roll from upright: mean over the vx + wz rungs of mean |true roll| (steady window)", "deg", 0.5, 2.75, 1.0, "rig 11-30 rev 3, n3best x 7 policies: 1.11-2.30; g = rocking alone about upright (roll sd 0.37-0.56), b = 1.2 x the worst"),
+    ("stability", "ladders", "walk_pitch_dev_deg", "walking pitch from upright: mean over every rung of mean |true pitch| (steady window)", "deg", 0.5, 2.0, 1.0, "rig 11-30 rev 3, n3best x 7 policies: 0.94-1.73; g = rocking alone (pitch sd ~0.6), b = 1.15 x the worst"),
     ("stability", "ladders", "stand_lifts_coarse", "60 s stand: foot lifts, coarse ramp", "", 3.0, 23.0, 0.5, "decision (s6 penalty limit -> cap)"),
     ("stability", "ladders", "wstand_lifts_coarse", "120 s stand after walking: foot lifts, coarse ramp", "", 9.0, 29.0, 0.5, "decision (s6 penalty limit -> cap)"),
     ("stability", "ladders", "stand_sway", "60 s stand: lateral sway = std of the true lateral velocity", "m/s", 0.020, 0.070, 0.5, "decision (s6 penalty limit -> cap)"),
     ("stability", "ladders", "wstand_sway", "120 s stand after walking: lateral sway = std of the true lateral velocity", "m/s", 0.025, 0.075, 0.5, "decision (s6 penalty limit -> cap)"),
-    ("gait", "ladders", "vy_roll_deg", "roll under sideways commands: mean over the vy rungs |vy| >= 0.20 of mean |roll - the 60 s stand's roll|", "deg", 0.5, 2.5, 3.0, "rig 11-30, n3best x 7 policies: 1.12-2.19; the walk-roll ramp (the same quantity on the vy rungs)"),
+    ("gait", "ladders", "vy_roll_deg", "roll under sideways commands: mean over the vy rungs |vy| >= 0.20 of mean |true roll| (steady window)", "deg", 0.5, 2.0, 3.0, "rig 11-30 rev 3, n3best x 7 policies: 0.60-1.64; g = rocking alone, b = 1.2 x the worst"),
     ("gait", "ladders", "walk_drift_mm_s", "straight-walk sideways drift: |mean v_y| walking forward at 0.30 m/s (the vx +0.30 rung + the 10 s walk)", "mm/s", 10.0, 200.0, 3.0, "rig 11-30, n3best x 7 policies: 45-172 (all to the right); g = the drift noise (rung + walk vs P0: median 3.9, p90 10.4 mm/s), b = 1.15 x the worst"),
     ("gait", "all", "arm_hits_walk", "arm hits while walking: ladder + handover segments with arm self-contact", "", 0.0, 5.0, 1.0, "decision (s6: 2 per hit, cap 10)"),
     ("gait", "all", "arm_hits", "arm hits > 20 N over the whole exam (sum of self_contact.hits, Test 7 included)", "", 0.0, 50.0, 1.0, "decision (s6 cap)"),
     ("between", "all", "stop_steps_median", "steps after a stop: median over the 17 stops of the foot lift-offs in the 4 s after the command drops", "", 1.0, 5.0, 2.0, "decision"),
     ("between", "all", "stop_steps_max", "steps after a stop: the most lift-offs in one stop", "", 2.0, 10.0, 0.5, "decision"),
-    ("between", "all", "stop_stance_err_cm", "rest stance after a stop: median |(separation - 0.32, stagger)| at 3-4 s after the drop", "cm", 2.0, 8.0, 2.0, "decision"),
-    ("between", "ab", "next_cmd_dev_cm", "Test 7: |B's largest lateral offset in its first 2 s after A -> stop - from a clean stand| (median of 10)", "cm", 1.0, 8.0, 1.5, "rig 11-30, n3best x 7 policies: 3.1-6.8 + t58w_surg 20.3; b = 1.2 x the worst of the six (the first guess kept)"),
-    ("between", "ab", "next_cmd_roll_deg", "Test 7: |B's roll peak in its first 2 s after A -> stop - from a clean stand| (median of 10)", "deg", 0.25, 1.5, 1.0, "rig 11-30, n3best x 7 policies: 0.23-1.25; b = 1.2 x the worst"),
-    ("between", "ab", "next_cmd_along_cm", "Test 7: |B's distance along its direction in 2 s after A -> stop - from a clean stand| (median of 10)", "cm", 0.5, 4.0, 0.5, "rig 11-30, n3best x 7 policies: 1.24-3.17; b = 1.25 x the worst"),
-    ("between", "ab", "next_cmd_yaw_deg", "Test 7: |B's heading change in 2 s after A -> stop - from a clean stand| (median of 10)", "deg", 1.0, 5.0, 0.5, "rig 11-30, n3best x 7 policies: 2.26-3.97; b = 1.25 x the worst"),
+    ("between", "all", "stop_stance_err_cm", "rest stance after a stop: median |(separation, stagger) - the clean 60 s stand's| at 3-4 s after the drop", "cm", 2.0, 10.0, 2.0, "rig 11-30 rev 3, n3best x 7 policies: 3.15-8.47 (against the own clean stand); g = the clean stand's own repeatability (60 s vs 120 s stand ~1-2 cm), b = 1.2 x the worst"),
+    ("between", "ab", "next_cmd_dev_cm", "Test 7: |B's largest lateral offset in its first 2 s after A -> stop - from a clean stand| (median of 10)", "cm", 1.0, 18.0, 1.5, "rig 11-30 rev 3, n3best x 7 policies: 4.0-14.8 (forward reference = the median of 3); b = 1.2 x the worst"),
+    ("between", "ab", "next_cmd_roll_deg", "Test 7: |B's roll peak in its first 2 s after A -> stop - from a clean stand| (median of 10)", "deg", 0.25, 1.5, 1.0, "rig 11-30 rev 3, n3best x 7 policies: 0.15-1.23; b = 1.2 x the worst"),
+    ("between", "ab", "next_cmd_along_cm", "Test 7: |B's distance along its direction in 2 s after A -> stop - from a clean stand| (median of 10)", "cm", 0.5, 7.5, 0.5, "rig 11-30 rev 3, n3best x 7 policies: 1.17-6.19; b = 1.2 x the worst"),
+    ("between", "ab", "next_cmd_yaw_deg", "Test 7: |B's heading change in 2 s after A -> stop - from a clean stand| (median of 10)", "deg", 1.0, 5.5, 0.5, "rig 11-30 rev 3, n3best x 7 policies: 2.33-4.40; b = 1.25 x the worst"),
 )
 E4_NEW_POINTS = round(sum(it[7] for it in E4_ITEMS), 6)    # N = 20
 E4_BASE_SCALE = round((100.0 - E4_NEW_POINTS) / 100.0, 6)  # 0.80
@@ -1444,12 +1452,13 @@ def e4_ab_marked(ab, z_stand, tilt_fail_deg=None):
     return A, hard
 
 
-def e4_stops(ladders, ab):
+def e4_stops(ladders, ab, ref=None):
     """EVERY stop of the exam = a zero-command segment right after a moving one: the ladders' 6 tops (one per half: vx / vy / wz, + / -),
     the 120 s stand after the 10 s walk at 0.30 ("walk_stand" after "walk_pre"), Test 7's 10 stops ("ab:<pair>:stop" after its A) =
     E4_STOPS_EXPECTED (17) slots. Not counted: the homing arrivals (the approach slows down on its own, then a 1 s hold and the balance
     policy), the pushes (no stop). ladders / ab = the HARD-FAIL-MARKED copies. Per stop: steps = foot lift-offs in the first E4_STOP_W s,
-    stance error = 100 |(sep - 0.32, stag - 0)| cm at rest (3-4 s). A stop that fell, whose moving segment before it fell / hard-failed, or
+    stance error = 100 |(sep - sep_ref, stag - stag_ref)| cm at rest (3-4 s), ref = (sep_ref, stag_ref) = the policy's own clean 60 s stand
+    (rev 3; None = not measurable: the error is left out, the row then reads None). A stop that fell, whose moving segment before it fell / hard-failed, or
     that was never reached because its ladder half / Test 7 item recorded a fall (or the test ended on a fall) = E4_FALL (10 lift-offs,
     30 cm): a fall cannot improve a median. A slot that is absent WITHOUT such a fall = missing -> the record is incomplete.
     -> (rows, check {expected, read, fell, missing [...], ok})"""
@@ -1464,8 +1473,9 @@ def e4_stops(ladders, ab):
             r["steps"] = sum(1 for t in lt if t < E4_STOP_W) if lt is not None else sum(seg.get("lifts") or [0])
             sep, stag = _stance_at(seg, rows_)
             if sep is not None and stag is not None:
-                r.update({"sep": round(sep, 4), "stag": round(stag, 4),
-                          "err_cm": round(100.0 * ((sep - E4_NOMINAL_SEP) ** 2 + (stag - E4_NOMINAL_STAG) ** 2) ** 0.5, 2)})
+                r.update({"sep": round(sep, 4), "stag": round(stag, 4)})
+                if ref is not None:
+                    r["err_cm"] = round(100.0 * ((sep - ref[0]) ** 2 + (stag - ref[1]) ** 2) ** 0.5, 2)
         return r
 
     got = {}
@@ -1531,12 +1541,14 @@ def _rung_lean(L, cmds, key):
 
 def e4_lean(L, tops):
     """the three lean rows from the marked ladder: vy_roll (the vy rungs |vy| >= 0.20), walk_roll_dev (the vx + wz rungs), walk_pitch_dev
-    (every rung); each = mean of the rungs' mean |angle - the 60 s stand's mean angle| over the steady window (from 1.5 s, 50 Hz)"""
+    (every rung); each = mean of the rungs' mean |angle| over the steady window (from 1.5 s, 50 Hz), the angle = the TRUE base roll / pitch
+    against gravity (rev 3, 2026-11-30; rev 2 read |angle - the 60 s stand's mean angle|, and every stand in n3best rolls right +0.8 .. +2.7
+    deg, so a walk as crooked as its stand read as upright)"""
     rr = lambda ax, thr=0.0: [(ax, c) for c in ladder_commands(ax, thr, tops)]
     vy, nonvy, allr = rr("vy", E4_VY_ROLL_MIN), rr("vx") + rr("wz"), rr("vx") + rr("vy") + rr("wz")   # rev 3: 6, 50, 62 rungs
-    vr, vrows = _rung_lean(L, vy, "roll_dev")
-    wr, wrows = _rung_lean(L, nonvy, "roll_dev")
-    wp, prows = _rung_lean(L, allr, "pitch_dev")
+    vr, vrows = _rung_lean(L, vy, "roll_abs")      # rev 3: mean |roll| / |pitch| of the true base orientation (the commander's lean block)
+    wr, wrows = _rung_lean(L, nonvy, "roll_abs")
+    wp, prows = _rung_lean(L, allr, "pitch_abs")
     return {"vy_roll_deg": vr, "walk_roll_dev_deg": wr, "walk_pitch_dev_deg": wp}, {"vy_rungs": vrows, "roll_rungs": wrows, "pitch_rungs": prows}
 
 
@@ -1564,40 +1576,48 @@ def e4_next_cmd(ab):
     """Test 7 (the marked copy): per pair (A -> stop -> B) B's first `meas` s against the same B from a clean settled stand (its ref), each
     as |pair - clean ref|: dev = |100 (lat_max_pair - lat_max_ref)| cm (lat_max = the largest |lateral offset| from B's commanded line),
     roll = |roll_peak_pair - roll_peak_ref| deg, along = |100 (along_pair - along_ref)| cm, yaw = |yaw_change_pair - yaw_change_ref| deg; each
-    the MEDIAN over the 10 pairs. ABSOLUTE (rig 2026-11-30): the first proposal's signed pair - ref paid full points to a policy whose clean
-    B is itself bad (t58w_surg in n3best: rfwd's B 32 cm off its line in 2 s -> 7 pairs at -19 .. -29 cm); A's leftovers move the next
-    command either way. A pair whose reset / A / stop / B or whose ref fell, hard-failed or was not reached = E4_FALL. None = Test 7 did not
-    run. Worked (s6_seed_cover, n3best): p09 lat_max 0.1049 vs rfwd 0.0513 -> |10.49 - 5.13| = 5.36 cm; the median of the 10 = 2.19 cm."""
+    the MEDIAN over the 10 pairs. ABSOLUTE (rig 2026-11-30): the signed pair - ref paid full points to a policy whose clean B is itself bad.
+    REV 3: a ref in E4_AB_REF_REPEATS (rfwd, which 7 pairs share) = the per-quantity MEDIAN of its three runs (settle 4.0 / 4.5 / 5.0 s): one
+    clean walk swung 5.1 or 13.5 cm off its line in two near-identical starts. A pair whose reset / A / stop / B fell, hard-failed or was not
+    reached, or whose ref (any of its runs) did = E4_FALL. None = Test 7 did not run. -> (values, per-pair rows, per-ref runs)"""
     if not ab or not ab.get("segments"):
-        return None, None
+        return None, None, None
     by = {s.get("name"): s for s in ab["segments"]}
     pairs = ab.get("pairs") or [{"id": p, "A": list(a), "ref": r} for p, a, r in E4_AB_PAIRS]
+    Q = ("lat_max_m", "lat_end_m", "along_m", "yaw_change_deg", "roll_peak_deg")
 
     def ok(item, parts):
         segs = [by.get(f"ab:{item}:{x}") for x in parts]
         return all(s is not None and not s.get("fell") for s in segs) and (segs[-1].get("ab") or {}).get("roll_peak_deg") is not None
+    refv, runs = {}, {}
+    for rid in {p["ref"] for p in pairs}:
+        ids = E4_AB_REF_REPEATS.get(rid, (rid,))
+        runs[rid] = [dict({"id": i, "ok": ok(i, ("reset", "stand", "hold", "B"))},
+                          **({k: by[f"ab:{i}:B"]["ab"].get(k) for k in Q} if ok(i, ("reset", "stand", "hold", "B")) else {})) for i in ids]
+        refv[rid] = None if not all(r_["ok"] for r_ in runs[rid]) else \
+            {k: float(st.median([r_[k] or 0.0 for r_ in runs[rid]])) for k in Q}
     rows = []
     for p in pairs:
         row = {"id": p["id"], "A": p.get("A"), "ref": p["ref"]}
-        if not (ok(p["id"], ("reset", "A", "stop", "B")) and ok(p["ref"], ("reset", "stand", "hold", "B"))):
+        r = refv.get(p["ref"])
+        if not ok(p["id"], ("reset", "A", "stop", "B")) or r is None:
             row.update({"fell": True, "dev_cm": E4_FALL["dev_cm"], "roll_deg": E4_FALL["roll_deg"], "along_cm": E4_FALL["along_cm"], "yaw_deg": E4_FALL["yaw_deg"]})
         else:
-            c, r = by[f"ab:{p['id']}:B"]["ab"], by[f"ab:{p['ref']}:B"]["ab"]
+            c = by[f"ab:{p['id']}:B"]["ab"]
             row.update({"dev_cm": round(abs(100.0 * (c["lat_max_m"] - r["lat_max_m"])), 2), "roll_deg": round(abs(c["roll_peak_deg"] - r["roll_peak_deg"]), 3),
                         "along_cm": round(abs(100.0 * ((c.get("along_m") or 0.0) - (r.get("along_m") or 0.0))), 2),
                         "yaw_deg": round(abs(c["yaw_change_deg"] - r["yaw_change_deg"]), 2),
-                        "carry": {k: c.get(k) for k in ("lat_max_m", "lat_end_m", "along_m", "yaw_change_deg", "roll_peak_deg")},
-                        "clean": {k: r.get(k) for k in ("lat_max_m", "lat_end_m", "along_m", "yaw_change_deg", "roll_peak_deg")}})
+                        "carry": {k: c.get(k) for k in Q}, "clean": {k: round(r[k], 4) for k in Q}})
         rows.append(row)
-    return {"next_cmd_dev_cm": _median([x["dev_cm"] for x in rows]), "next_cmd_roll_deg": _median([x["roll_deg"] for x in rows]),
-            "next_cmd_along_cm": _median([x["along_cm"] for x in rows]), "next_cmd_yaw_deg": _median([x["yaw_deg"] for x in rows])}, rows
+    return ({"next_cmd_dev_cm": _median([x["dev_cm"] for x in rows]), "next_cmd_roll_deg": _median([x["roll_deg"] for x in rows]),
+             "next_cmd_along_cm": _median([x["along_cm"] for x in rows]), "next_cmd_yaw_deg": _median([x["yaw_deg"] for x in rows])}, rows, runs)
 
 
 def ab_plan_line(x=-3.0, y=0.0, yaw=180.0):
     """the commander's plan line of Test 7: 'ab X Y YAW settle:a:stop:b:meas ref=vx,vy,wz;...;pair=vx,vy,wz>ref;...' (refs first)"""
     t = ":".join(f"{E4_AB_TIMING[k]:g}" for k in ("settle", "a", "stop", "b", "meas"))
     v = lambda c: ",".join(f"{x_:g}" for x_ in c)
-    items = [f"{r}={v(c)}" for r, c in E4_AB_REFS] + [f"{p}={v(a)}>{r}" for p, a, r in E4_AB_PAIRS]
+    items = [f"{r}={v(c)}" + (f"@{st_:g}" if st_ is not None else "") for r, c, st_ in E4_AB_REFS] + [f"{p}={v(a)}>{r}" for p, a, r in E4_AB_PAIRS]
     return f"ab {x:g} {y:g} {yaw:g} {t} {';'.join(items)}"
 
 
@@ -1605,8 +1625,8 @@ def ab_check(ab):
     """did the record run exactly Test 7's table (pairs, refs, timing)? None = no Test 7 record"""
     if not ab:
         return None
-    want = {"pairs": [[p, list(a), r] for p, a, r in E4_AB_PAIRS], "refs": [[r, list(c)] for r, c in E4_AB_REFS], "timing": E4_AB_TIMING}
-    got = {"pairs": [[p.get("id"), p.get("A"), p.get("ref")] for p in ab.get("pairs") or []], "refs": [[r.get("id"), r.get("B")] for r in ab.get("refs") or []],
+    want = {"pairs": [[p, list(a), r] for p, a, r in E4_AB_PAIRS], "refs": [[r, list(c), st_] for r, c, st_ in E4_AB_REFS], "timing": E4_AB_TIMING}
+    got = {"pairs": [[p.get("id"), p.get("A"), p.get("ref")] for p in ab.get("pairs") or []], "refs": [[r.get("id"), r.get("B"), r.get("settle")] for r in ab.get("refs") or []],
            "timing": ab.get("timing")}
     return {"match": json.dumps(want, sort_keys=True) == json.dumps(got, sort_keys=True), "n_pairs": len(got["pairs"]), "n_refs": len(got["refs"])}
 
@@ -1687,14 +1707,19 @@ def e4_values(handover, L, pushes, homing, A, tops):
     V["arm_hits_walk"] = sum(1 for s in hs if (s.get("self_contact") or {}).get("dur_s", 0) > 0) if any("self_contact" in s for s in hs) else None
     scs = list(_self_contacts([handover, L, pushes, homing, A]))
     V["arm_hits"] = int(sum(x["hits"] for x in scs)) if scs and all(x.get("hits") is not None for x in scs) else None
-    stops, D["stops_check"] = e4_stops(L, A)
+    sr = segs.get("stand")   # the stance reference: the policy's own clean 60 s stand (rev 3); a stand that fell / hard-failed = worst
+    sref = (sr["sep_mean"], sr["stagger_mean"]) if sr and not sr.get("fell") and sr.get("sep_mean") is not None and sr.get("stagger_mean") is not None else None
+    D["stance_ref"] = None if sref is None else {"sep": sref[0], "stag": sref[1], "src": "ladders stand (60 s) sep_mean / stagger_mean"}
+    stops, D["stops_check"] = e4_stops(L, A, ref=sref)
+    if sr is not None and sr.get("fell"):
+        for x in stops: x["err_cm"] = E4_FALL["err_cm"]
     D["stops"] = stops
     if stops:
         V["stop_steps_median"] = _median([s["steps"] for s in stops])
         V["stop_steps_max"] = max(s["steps"] for s in stops)
         e = [s["err_cm"] for s in stops if s.get("err_cm") is not None]
         V["stop_stance_err_cm"] = _median(e) if len(e) == len(stops) else None   # a measured stop without a rest stance = not measured
-    nc, D["pairs"] = e4_next_cmd(A)
+    nc, D["pairs"], D["ref_runs"] = e4_next_cmd(A)
     V.update(nc or {k: None for k in ("next_cmd_dev_cm", "next_cmd_roll_deg", "next_cmd_along_cm", "next_cmd_yaw_deg")})
     return V, D
 
@@ -1756,7 +1781,8 @@ def score_e4(handover, ladders, pushes, homing, ab=None, n_homing=10, cal=None, 
     walks = {"min_cmd": E3_WALK_MIN_CMD, "gain": WALK_GAIN, "share": WALK_SHARE}
     rules = {"e_floor": E_FLOOR_V4, "expected_pushes": EXPECTED_PUSHES_V4, "walks": walks, "track_floor": dict(TRACK_FLOOR, **(track_floor or {})),
              "tilt_floor_deg": TILT_FLOOR_DEG if tilt_floor_deg is None else float(tilt_floor_deg), "stand_quiet_lifts": STAND_QUIET_LIFTS,
-             "stop_window_s": E4_STOP_W, "nominal_stance": [E4_NOMINAL_SEP, E4_NOMINAL_STAG], "drift_segs": list(E4_DRIFT_SEGS), "fall_values": E4_FALL}
+             "stop_window_s": E4_STOP_W, "stance_ref": E4_STANCE_REF, "drift_segs": list(E4_DRIFT_SEGS), "fall_values": E4_FALL,
+             "ab_ref_repeats": {k: list(v) for k, v in E4_AB_REF_REPEATS.items()}}
     return {"version": E4_SCORE_VERSION, "exam": 4, "rev": 3, "calib": cver, "score": round(sum(parts.values()), 1), "parts": parts, "weights": E4_QUALITIES,
             "tests": tests, "falls": falls, "metrics": M, "cal": {k: list(v) for k, v in C.items()},
             "constraints": cons, "feasible": all(c["pass"] for c in cons), "complete": not incomplete, "checks": checks, "incomplete": incomplete,

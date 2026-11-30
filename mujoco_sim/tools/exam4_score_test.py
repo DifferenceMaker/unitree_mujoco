@@ -10,7 +10,8 @@ no stored record needed. Run: python3 tools/exam4_score_test.py  (exit 0 = every
 4. the completeness checks fire: a Test 7 stop absent without a fall (stops), another Test 7 table (ab_table), an extra ladder rung
    (ladder), the plant world without / with wrong offsets and a stock record with offsets (plant_offsets); and do NOT fire on a stop
    that was never reached because its Test 7 item fell (scored as the worst value instead)
-5. the worked numbers of section 18: the stance error, the drift, a Test 7 hard fail = a fall (ab_no_falls)"""
+5. the worked numbers of section 18: the stance error against the policy's own clean stand, the drift, the upright lean rows, the
+   forward reference = the median of its three runs, a Test 7 hard fail = a fall (ab_no_falls); version 10 / e4 rev 3"""
 import copy
 import importlib.util
 import json
@@ -44,7 +45,7 @@ def synth(plant=True):
     stand, Test 7's table with every B measured, the plant's offsets in effect (plant=True) or the stock world"""
     tops = E.ladder_tops(3)
     stand = seg("stand", (0, 0, 0), 60.0, n_steady=2925, lifts=[1, 1], v_true=[0.0, 0.0, 0.0], v_true_std=[0.01, 0.015, 0.01], drift_xy=0.01,
-                yaw_change_deg=0.5, lean={"roll_mean": 0.2, "pitch_mean": -1.0})
+                yaw_change_deg=0.5, lean={"roll_mean": 2.0, "pitch_mean": -1.0}, sep_mean=0.2272, stagger_mean=-0.010)
     L = [seg("bal_settle", (0, 0, 0), 5.0), stand]
     for ax, i in (("vx", 0), ("vy", 1), ("wz", 2)):
         for sg in (1, -1):
@@ -53,7 +54,8 @@ def synth(plant=True):
                     continue
                 cmd = [0.0, 0.0, 0.0]; cmd[i] = c
                 L.append(seg(f"{ax}{c:+.2f}", cmd, 4.0, v_true=[0.9 * v for v in cmd], lifts=[4, 4], lift_t=[0.3, 0.8, 1.3, 1.8],
-                             lean={"roll_dev": 2.0 if ax == "vy" else 1.5, "pitch_dev": 1.2, "roll_mean": 0.0, "pitch_mean": -1.0}))
+                             lean={"roll_dev": 2.0 if ax == "vy" else 1.5, "pitch_dev": 1.2, "roll_mean": 0.0, "pitch_mean": -1.0,
+                                   "roll_abs": 0.9 if ax == "vy" else 0.6, "pitch_abs": 1.1}))
             L.append(seg("stop", (0, 0, 0), 4.0, lifts=[1, 1], lift_t=[0.4, 0.9, 4.5], sep_end=0.2672, stag_end=-0.039, stop={"settle_s": 1.0, "steps": 2,
                          "resid_m": 0.01, "overshoot_m": 0.1, "overshoot_deg": 3.0}))
     L.append(seg("walk_pre", (0.3, 0, 0), 10.0, n_steady=425, v_true=[0.28, -0.0124, 0.0], lifts=[10, 10]))
@@ -70,16 +72,17 @@ def synth(plant=True):
 
     def B(cmd, lat, roll, along, yaw):
         return seg("B", cmd, 2.5, ab={"lat_max_m": lat, "lat_end_m": lat / 2, "along_m": along, "yaw_change_deg": yaw, "roll_peak_deg": roll})
-    refs = {r: c for r, c in E.E4_AB_REFS}
-    for r, c in E.E4_AB_REFS:
-        A += [seg(f"ab:{r}:reset", (0, 0, 0), 4.0), seg(f"ab:{r}:stand", (0, 0, 0), 4.0), seg(f"ab:{r}:hold", (0, 0, 0), 4.0)]
-        A.append(dict(B(c, 0.025, 1.0, 0.50, 1.0), name=f"ab:{r}:B"))
+    refs = {r: c for r, c, _s in E.E4_AB_REFS}
+    lat = {"rfwd": 0.025, "rfwd2": 0.10, "rfwd3": 0.02}   # the forward reference's three runs: median 0.025 m
+    for r, c, st_ in E.E4_AB_REFS:
+        A += [seg(f"ab:{r}:reset", (0, 0, 0), st_ or 4.0), seg(f"ab:{r}:stand", (0, 0, 0), 4.0), seg(f"ab:{r}:hold", (0, 0, 0), 4.0)]
+        A.append(dict(B(c, lat.get(r, 0.025), 1.0, 0.50, 1.0), name=f"ab:{r}:B"))
     for p, a, r in E.E4_AB_PAIRS:
         A += [seg(f"ab:{p}:reset", (0, 0, 0), 4.0), seg(f"ab:{p}:A", a, 4.0),
               seg(f"ab:{p}:stop", (0, 0, 0), 4.0, lift_t=[0.5, 1.0, 1.5], sep_end=0.30, stag_end=0.02)]
         A.append(dict(B(refs[r], 0.06, 2.5, 0.45, 4.0), name=f"ab:{p}:B"))
     ab = {"kind": "ab", "result": "DONE", "segments": A, "falls": [], "timing": dict(E.E4_AB_TIMING),
-          "refs": [{"id": r, "B": list(c)} for r, c in E.E4_AB_REFS], "pairs": [{"id": p, "A": list(a), "ref": r, "B": list(refs[r])} for p, a, r in E.E4_AB_PAIRS]}
+          "refs": [dict({"id": r, "B": list(c)}, **({"settle": st_} if st_ is not None else {})) for r, c, st_ in E.E4_AB_REFS], "pairs": [{"id": p, "A": list(a), "ref": r, "B": list(refs[r])} for p, a, r in E.E4_AB_PAIRS]}
     return {"handover": [], "ladders": lad, "pushes": None, "homing": [], "ab": ab, "plant": {"name": "n3best", "file": "x", "md5": "y"} if plant else None}
 
 
@@ -99,7 +102,7 @@ def main():
     ok(all(abs(E.E4_QUALITIES[q] - v) < 1e-6 for q, v in want.items()) and set(E.E4_QUALITIES) == set(want), "the eight totals of the 2026-11-30 table")
     r = synth()
     sc = score(r)
-    ok(sc["version"] == 9 and sc["exam"] == 4 and sc["e4"]["rev"] == 2, f"version {sc['version']}, exam {sc['exam']}, e4.rev {sc['e4']['rev']}")
+    ok(sc["version"] == 10 and sc["exam"] == 4 and sc["e4"]["rev"] == 3, f"version {sc['version']}, exam {sc['exam']}, e4.rev {sc['e4']['rev']}")
     for q, tot in E.E4_QUALITIES.items():
         wq = sum(m["w"] for m in sc["metrics"] if m["quality"] == q)
         ok(abs(wq - tot) < 1e-3, f"quality {q}: the row weights sum to {wq:.4f} = {tot}")
@@ -122,6 +125,9 @@ def main():
     r3 = synth()
     for s in r3["ladders"]["segments"]:
         s.pop("lean", None)
+    r3b = synth(); r3b["ladders"]["segments"][1].pop("sep_mean")
+    s3b = score(r3b)
+    ok("stop_stance_err_cm" in s3b["e4"]["missing"] and not s3b["complete"], "no clean-stand stance to compare with -> the stance row is not measured, the record incomplete")
     s3 = score(r3)
     ok(set(s3["e4"]["missing"]) == {"vy_roll_deg", "walk_roll_dev_deg", "walk_pitch_dev_deg"}, f"no lean block -> missing {s3['e4']['missing']}")
     ok(all(row(s3, k)["pts"] == 0.0 and row(s3, k)["value"] is None for k in s3["e4"]["missing"]), "each missing item scores 0 (value None)")
@@ -141,6 +147,12 @@ def main():
     pr = next(x for x in s4b["e4"]["detail"]["pairs"] if x["id"] == "p05")
     ok(pr.get("fell") and pr["dev_cm"] == E.E4_FALL["dev_cm"], "... its pair scores the worst next-command values")
     ok(next(c for c in s4b["constraints"] if c["name"] == "ab_no_falls")["value"] == 1, "... and ab_no_falls = 1")
+    r4k = synth(); r4k["ab"]["refs"][1].pop("settle")
+    ok(not score(r4k)["checks"]["ab_table"]["ok"], "a forward reference run without its settle -> ab_table check fails")
+    r4l = synth(); r4l["ab"]["segments"] = [dict(s, fell=True) if s["name"] == "ab:rfwd3:B" else s for s in r4l["ab"]["segments"]]
+    s4l = score(r4l)
+    ok(all(p.get("fell") for p in s4l["e4"]["detail"]["pairs"] if p["ref"] == "rfwd") and row(s4l, "next_cmd_dev_cm")["value"] == E.E4_FALL["dev_cm"],
+       "one of the three forward reference runs fell -> the 7 pairs on it score the worst")
     r4c = synth(); r4c["ab"]["pairs"][0]["A"] = [0.0, 0.25, 0.0]
     s4c = score(r4c)
     ok(not s4c["checks"]["ab_table"]["ok"] and not s4c["complete"], "another Test 7 table -> ab_table check fails")
@@ -173,11 +185,18 @@ def main():
     ok(s4j["checks"]["plant_offsets"]["ok"] and s4j["complete"] and s4j["e4"]["world"] == "stock", "the stock world without offsets: complete")
     # 5. worked numbers
     st0 = next(x for x in sc["e4"]["detail"]["stops"] if x["slot"] == "vx+")
-    ok(st0["err_cm"] == 6.56 and st0["steps"] == 2, f"stance after a stop: sep 0.2672, stag -0.039 -> 100 sqrt(0.0528^2 + 0.039^2) = {st0['err_cm']} cm; 2 lift-offs in 4 s")
+    ok(st0["err_cm"] == 4.94 and st0["steps"] == 2, f"stance after a stop against the own clean stand (0.2272, -0.010): sep 0.2672, stag -0.039 -> "
+       f"100 sqrt(0.040^2 + 0.029^2) = {st0['err_cm']} cm; 2 lift-offs in 4 s")
+    ok(row(sc, "vy_roll_deg")["value"] == 0.9 and row(sc, "walk_roll_dev_deg")["value"] == 0.6 and row(sc, "walk_pitch_dev_deg")["value"] == 1.1,
+       "the lean rows read the true-upright roll_abs / pitch_abs (0.9 / 0.6 / 1.1), not the stand-relative roll_dev / pitch_dev (2.0 / 1.5 / 1.2)")
+    rr = sc["e4"]["detail"]["ref_runs"]["rfwd"]
+    ok([x["lat_max_m"] for x in rr] == [0.025, 0.10, 0.02] and next(p for p in sc["e4"]["detail"]["pairs"] if p["id"] == "p01")["clean"]["lat_max_m"] == 0.025,
+       "the forward reference = the median of its three runs (0.025, 0.10, 0.02 -> 0.025)")
     ok(row(sc, "walk_drift_mm_s")["value"] == 10.1, f"drift: (-0.0021 x 125 - 0.0124 x 425) / 550 -> {row(sc, 'walk_drift_mm_s')['value']} mm/s (worked: 10.1)")
     ok(row(sc, "next_cmd_dev_cm")["value"] == 3.5 and row(sc, "next_cmd_roll_deg")["value"] == 1.5 and row(sc, "next_cmd_along_cm")["value"] == 5.0
        and row(sc, "next_cmd_yaw_deg")["value"] == 3.0, "next command: 100 (0.06 - 0.025) = 3.5 cm, 2.5 - 1.0 = 1.5 deg, |0.45 - 0.50| = 5 cm, |4 - 1| = 3 deg")
-    r5b = synth(); next(s for s in r5b["ab"]["segments"] if s["name"] == "ab:rfwd:B")["ab"]["lat_max_m"] = 0.30
+    r5b = synth()
+    for n_ in ("ab:rfwd:B", "ab:rfwd2:B", "ab:rfwd3:B"): next(s for s in r5b["ab"]["segments"] if s["name"] == n_)["ab"]["lat_max_m"] = 0.30
     s5b = score(r5b)
     ok(row(s5b, "next_cmd_dev_cm")["value"] == 24.0 and row(s5b, "next_cmd_dev_cm")["pts"] == 0.0,
        f"a clean forward B 30 cm off its line: the 7 pairs on it read |6 - 30| = 24 cm -> median {row(s5b, 'next_cmd_dev_cm')['value']} cm, 0 points (no reward for a bad ref)")
