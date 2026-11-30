@@ -51,7 +51,7 @@ r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]
 S = [s for s in r["segments"] if s.get("name") not in ("reset",)]
 fld = r.get("field")
 print(f"{r['kind'].upper()} {r['result']}  t {r['t_total']} s  falls {len(r.get('falls') or [])} {[(f['seg'], f['why']) for f in r.get('falls') or []]}"
-      + (f"  engage {r['engage']} (switch wait {r.get('switch_wait_s')} s) stand {r.get('stand_s'):g} s" if r.get("engage") else "")
+      + (f"  engage {r['engage']} (switch wait {r.get('switch_wait_s')} s)" + (f" stand {r['stand_s']:g} s" if r.get("stand_s") is not None else "") if r.get("engage") else "")
       + (f"  field seed {fld['seed']} checksum {fld['checksum']}" if fld else ("  field NONE (flat floor)" if r["kind"] == "stumble" else "")))
 for s in S:
     v, e = s.get("v_true") or [None] * 3, s.get("energy") or {}

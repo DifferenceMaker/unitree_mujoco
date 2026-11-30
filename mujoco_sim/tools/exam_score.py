@@ -1310,57 +1310,85 @@ def score_e3(handover, ladders, pushes, homing, enc=None, n_homing=10, cal=None,
     return sc
 
 
-# ═══ EXAM #4 (2026-11-30, results/EXAM2_SPEC.md section 18; the POINTS TABLE IS A PROPOSAL, OPEN for the operator's sign-off) ══════════
-# Operator 2026-11-30: the exam score IS the study's objective -- no penalty / bonus arithmetic outside the exam, nothing recorded-only.
-# Exam #4 = Exam #3 rev 3's tests UNCHANGED and in the same order + Test 7 "A -> stop -> B" (homing_commander kind "ab", LAST) + per-segment
-# signed lean numbers ("lean", the commander's "s7" plan line) + the world as a parameter (exam.sh --plant: every test in a fitted plant;
-# the Bridge torque cap 1.0 = the robot's since 11-25). Score = 100 points:
-#   E4_CORE x the Exam #3 rev 3 score (its seven qualities, rows, ramps and calibration untouched: every row's weight x E4_CORE)
-#   + E4_ITEMS (below): stopping 15, sideways 5, sim2real 6, margin 5, body care 12, rungs 7 = 50.
-# The WORLD (operator 2026-11-30: the fitted plant is the exam's default world): in the plant world Test 6's patterns ride on the plant's
-# fitted encoder offsets, P6 / P7 are not run (the plant carries the robot's ankle gap; on top it would count twice) and the margin
-# pattern PM = the fitted offsets x 1.3 is run and scored; sim2real reads the plant's own straight-walk drift (P0), the stock world P6 - P0.
-# s6's J moved inside: its penalties (arm hits walking / all, 60 s / 120 s stand lifts, the two sways, the P5 stress stand's drift / lifts)
-# are "body" items with s6's own limits as the full-points end and s6's caps as the zero end; its vy / wz rung bonus = the "rungs" items.
-# Constraints = Exam #3's + ab_no_falls (Test 7). score_e3 is not touched: an Exam #3 record re-scores byte for byte.
-S7_STOP_W = 4.0          # s: the window after the command drops to zero (= the ladder's 4 s stop, HOMING_LADDER_STOP_S, and Test 7's stop)
-S7_NOMINAL_SEP = 0.32    # m: the nominal stance's foot separation = 2 x 0.16 (foot_stance_tracking nominal_stand [0.01, +-0.16], ankle_roll_link)
-S7_NOMINAL_STAG = 0.0    # m: both nominal feet at x 0.01 -> no fore-aft stagger
-S7_VY_ROLL_MIN = 0.20    # m/s: vy_roll reads the vy rungs from this |vy| on (rev 3: +-0.20, +-0.25, +-0.30 = 6 rungs)
-S7_FALL = {"steps": 10, "err_cm": 30.0, "dev_cm": 50.0, "roll_deg": 30.0, "vy_mm_s": 100.0, "drift_cm": 30.0}   # a stop / pair / rung that fell (or was not reached after a fall) counts as this
+# ═══ EXAM #4 (2026-11-30, results/EXAM2_SPEC.md section 18: the design of the decisions of 2026-11-30, evening) ══════════════════════════
+# The exam score IS the study's objective (no penalty / bonus arithmetic outside the exam) and NOTHING is recorded-only: meta.score of an
+# Exam #4 record carries scored rows, constraints and completeness checks, nothing else (the per-stop / per-pair / per-rung breakdown of a
+# scored row stays as its detail, e4.detail). score_e3 above is untouched: every Exam #3 record re-scores byte for byte.
+# WHAT RUNS (tools/exam.sh --exam 4): Exam #3 rev 3's Tests 0-5 unchanged and in the same order (handover, ladders on the rev-3 ladder,
+# pushes, homing), Test 6 NOT RUN, Test 7 "A -> stop -> B" LAST, the commander's lean block ("s7" plan line). THE WORLD: the fitted plant
+# named in results/EXAM4_PLANT (n3best since 2026-11-30); its 27 encoder offsets ride under EVERY test ("enc_base"), so every test runs
+# under the robot's miscalibration -- which is why Test 6 is not run. --plant stock = the debugging world.
+# POINTS (100): the BASE = every Tests 0-5 row at its Exam #2 v4 weight under the rev-3 rules (score_v3 / score_v4's rows on the rev-3
+# ladder: survival 10, stability 30, tracking 20, gait 10, energy 10, pushes 10, homing 10), each weight x E4_BASE_SCALE = (100 - N) / 100
+# with N = the new rows' total (E4_ITEMS, 20 -> 0.80: "decide how many points each new part gets, then take that amount equally from all").
+# The base's ladder-top "stops" row moves to the new quality "between" (commands). Exam #3's zero-weight rows (E4_DROP) are not rows here;
+# the height-drop / peak-tilt thresholds keep working as hard fails (hard_fails, unchanged).
+# Worked: the 60 s stand's base drift row, v4 weight 1.25 x 0.5 = 0.625 -> 0.5 in Exam #4; s 0.88 -> 0.44 points.
+E4_SCORE_VERSION = 9      # meta.score.version of an Exam #4 record (Exam #3 rev 3 = 7; the first Exam #4 proposal's scorer wrote 8, no record exists)
+E4_REV = 2                # meta.score.e4.rev = meta.exam4.rev: the Exam #4 design revision (1 = the rejected first proposal, 2 = 2026-11-30 evening)
+E4_STOP_W = 4.0           # s: the window after the command drops to zero (= the ladder's 4 s stop, HOMING_LADDER_STOP_S, and Test 7's stop)
+E4_NOMINAL_SEP = 0.32     # m: the nominal stance's foot separation = 2 x 0.16 (foot_stance_tracking nominal_stand [0.01, +-0.16], ankle_roll_link)
+E4_NOMINAL_STAG = 0.0     # m: both nominal feet at x 0.01 -> no fore-aft stagger
+E4_VY_ROLL_MIN = 0.20     # m/s: vy_roll reads the vy rungs from this |vy| on (rev 3: +-0.20, +-0.25, +-0.30 = 6 rungs)
+E4_DRIFT_SEGS = ("vx+0.30", "walk_pre")   # straight forward at 0.30 m/s: the ladder's rung (2.5 s steady window) + the 10 s walk before the
+#                                           120 s stand (8.5 s): 11 s of walking in every world (on 457 stored rev-3 records the n-weighted mean
+#                                           of the two agrees with Test 6's P0 walk vy: r 0.95, median |diff| 3.9 mm/s)
+E4_STATIC_JOINTS = (0, 1, 3, 6, 7, 9, 12)   # hip yaw / hip pitch / knee L, R + torso: no flex / play in any plant (balance_exam_plant.py: flex
+#                                             and play sit on the ankle pitch / ankle roll / hip roll) -> the sim's applied offset = the base exactly
+E4_ECHO_TOL = 2e-5        # rad: |the sim's mean applied offset - the base| on the static joints (the Exam #3 echo tolerance)
+E4_FALL = {"steps": 10, "err_cm": 30.0, "dev_cm": 50.0, "roll_deg": 30.0, "along_cm": 50.0, "yaw_deg": 30.0, "dev_deg": 30.0,
+           "vy_mm_s": 100.0, "lifts": 100, "sway": 1.0}   # a stop / pair / rung / stand that fell, hard-failed or was not reached after a fall
 # Test 7 (the ONE place: exam.sh writes the commander's plan line from ab_plan_line()). Refs = B from a clean settled stand; pairs (A -> B).
-S7_AB_TIMING = {"settle": 4.0, "a": 4.0, "stop": 4.0, "b": 2.5, "meas": 2.0}   # s: after the reset / A / the stop / B / B's measured start
-S7_AB_REFS = (("rfwd", (0.30, 0.0, 0.0)), ("rback", (-0.20, 0.0, 0.0)), ("rleft", (0.0, 0.20, 0.0)), ("rright", (0.0, -0.20, 0.0)))
-S7_AB_PAIRS = (("p01", (0.0, 0.20, 0.0), "rfwd"), ("p02", (0.0, -0.20, 0.0), "rfwd"),      # sideways -> forward (the operator's worst case)
+E4_AB_TIMING = {"settle": 4.0, "a": 4.0, "stop": 4.0, "b": 2.5, "meas": 2.0}   # s: after the reset / A / the stop / B / B's measured start
+E4_AB_REFS = (("rfwd", (0.30, 0.0, 0.0)), ("rback", (-0.20, 0.0, 0.0)), ("rleft", (0.0, 0.20, 0.0)), ("rright", (0.0, -0.20, 0.0)))
+E4_AB_PAIRS = (("p01", (0.0, 0.20, 0.0), "rfwd"), ("p02", (0.0, -0.20, 0.0), "rfwd"),      # sideways -> forward
                ("p03", (0.0, 0.20, 0.0), "rright"), ("p04", (0.0, -0.20, 0.0), "rleft"),   # sideways -> the other side
                ("p05", (0.30, 0.0, 0.0), "rback"), ("p06", (-0.20, 0.0, 0.0), "rfwd"),     # forward -> back, back -> forward
                ("p07", (0.0, 0.0, 0.40), "rfwd"), ("p08", (0.0, 0.0, -0.40), "rfwd"),      # turn -> forward
                ("p09", (0.30, 0.20, 0.0), "rfwd"), ("p10", (0.30, -0.20, 0.0), "rfwd"))    # diagonal -> forward
-E4_CORE = 0.50           # OPEN: the Exam #3 rev 3 score's share of the 100 points
-E4_QUALITIES = {"core": 50.0, "stopping": 15.0, "sideways": 5.0, "sim2real": 6.0, "margin": 5.0, "body": 12.0, "rungs": 7.0}
-E4_MARGIN = 1.3          # OPEN: the margin pattern PM = the plant's fitted encoder offsets x this (the plant fit's x1.3 margin replays)
-# (quality, key, label, unit, g = full points, b = zero points, weight, provisional) -- ramp(x, g, b); every value OPEN
+E4_STOPS_EXPECTED = 2 * 3 + 1 + len(E4_AB_PAIRS)   # = 17: the ladders' 6 tops (vx / vy / wz, both signs) + the 120 s stand after the 10 s
+#                                                    walk + Test 7's 10 stops (Test 6's P0 settle no longer exists)
+E4_DROP = ("jl_walk", "jl_stand", "z_drop", "z_drop_push", "tilt_peak")   # Exam #3's zero-weight rows: not rows of Exam #4
+E4_MOVE = {"stops": ("stability", "between", 4.0)}   # base row key -> (its v4 quality, its Exam #4 quality, its v4 weight)
+# THE NEW ROWS -- every weight and ramp end in this ONE table (a change is one line). (quality, test, key, label, unit, g, b, w, basis of g / b)
+# ramp(x, g, b) = min(max((b - x) / (b - g), 0), 1): full points at g, none at b. Weights: decision 2026-11-30. Ramp ends: "decision" = given
+# with the weights; "rig 11-30" = re-set from the plant-world (n3best) numbers of the seven robot-tested policies (section 18.3): g = the
+# row's floor (walking rocking alone, the drift noise) or the decided g, b = ~1.2 x the worst non-outlier value of the seven, rounded.
 E4_ITEMS = (
-    ("stopping", "stop_steps_median", "steps after a stop: median foot lift-offs in the 4 s after the command drops to 0", "", 1.0, 5.0, 4.0, True),
-    ("stopping", "stop_steps_max", "steps after a stop: the most lift-offs in one stop", "", 2.0, 10.0, 1.0, True),
-    ("stopping", "stop_stance_err_cm", "rest stance after a stop: median |(separation - 0.32, stagger)| at 3-4 s", "cm", 2.0, 8.0, 5.0, True),
-    ("stopping", "next_cmd_dev_cm", "Test 7: B's lateral path deviation in its first 2 s, after A -> stop minus from a clean stand (median)", "cm", 1.0, 8.0, 2.5, True),
-    ("stopping", "next_cmd_roll_deg", "Test 7: B's roll peak in its first 2 s, after A -> stop minus from a clean stand (median)", "deg", 0.5, 4.0, 2.5, True),
-    ("sideways", "vy_roll_deg", "vy rungs |vy| >= 0.20: mean |roll - the 60 s stand's roll|", "deg", 1.0, 4.0, 5.0, True),
-    ("sim2real", "walk_drift_mm_s", "walking 0.30 under the robot's calibration: |sideways drift| (stock: P6 - P0; plant world: P0)", "mm/s", 10.0, 60.0, 6.0, True),
-    ("margin", "margin_walk_vy", "Test 6 margin PM (plant offsets x 1.3) - P0: |walk sideways drift change| (plant world)", "mm/s", 10.0, 60.0, 2.5, True),
-    ("margin", "margin_stand_drift_cm", "Test 6 margin PM (plant offsets x 1.3): 15 s stand base drift (plant world)", "cm", 2.0, 10.0, 2.5, True),
-    ("body", "arm_hits_walk", "arm self-contact outside the pushes: segments with contact (ladders + handover)", "", 0.0, 5.0, 3.0, True),
-    ("body", "arm_hits", "arm hits > 20 N anywhere in the exam (sum of self_contact.hits)", "", 0.0, 50.0, 1.5, True),
-    ("body", "stand_lifts", "60 s stand: foot lifts", "", 3.0, 23.0, 1.5, True),
-    ("body", "wstand_lifts", "120 s stand after walking: foot lifts", "", 9.0, 29.0, 1.5, True),
-    ("body", "stand_sway", "60 s stand: lateral sway (std of the true lateral velocity)", "m/s", 0.020, 0.070, 1.5, True),
-    ("body", "wstand_sway", "120 s stand after walking: lateral sway", "m/s", 0.025, 0.075, 1.5, True),
-    ("body", "p5_drift_cm", "Test 6 P5 stress stand: base drift (the worst of 3)", "cm", 5.0, 15.0, 1.0, True),
-    ("body", "p5_lifts", "Test 6 P5 stress stand: foot lifts (the worst of 3)", "", 1.0, 7.0, 0.5, True),
-    ("rungs", "walks_vy", "vy ladder: share of rungs walked (gain >= 0.5)", "", 1.0, 0.5, 3.0, True),
-    ("rungs", "walks_wz", "wz ladder: share of rungs walked (gain >= 0.5)", "", 1.0, 0.5, 4.0, True),
+    ("stability", "ladders", "walk_roll_dev_deg", "walking roll deviation: mean over the vx + wz rungs of mean |roll - the 60 s stand's roll| (steady window)", "deg", 0.5, 2.5, 1.0, "rig 11-30, n3best x 7 policies: 0.71-2.27; g = rocking alone (roll sd 0.37-0.56), b = 1.1 x the worst"),
+    ("stability", "ladders", "walk_pitch_dev_deg", "walking pitch deviation: mean over every rung of mean |pitch - the 60 s stand's pitch| (steady window)", "deg", 0.5, 2.0, 1.0, "rig 11-30, n3best x 7 policies: 0.72-1.61; g = rocking alone (pitch sd ~0.6), b = 1.25 x the worst"),
+    ("stability", "ladders", "stand_lifts_coarse", "60 s stand: foot lifts, coarse ramp", "", 3.0, 23.0, 0.5, "decision (s6 penalty limit -> cap)"),
+    ("stability", "ladders", "wstand_lifts_coarse", "120 s stand after walking: foot lifts, coarse ramp", "", 9.0, 29.0, 0.5, "decision (s6 penalty limit -> cap)"),
+    ("stability", "ladders", "stand_sway", "60 s stand: lateral sway = std of the true lateral velocity", "m/s", 0.020, 0.070, 0.5, "decision (s6 penalty limit -> cap)"),
+    ("stability", "ladders", "wstand_sway", "120 s stand after walking: lateral sway = std of the true lateral velocity", "m/s", 0.025, 0.075, 0.5, "decision (s6 penalty limit -> cap)"),
+    ("gait", "ladders", "vy_roll_deg", "roll under sideways commands: mean over the vy rungs |vy| >= 0.20 of mean |roll - the 60 s stand's roll|", "deg", 0.5, 2.5, 3.0, "rig 11-30, n3best x 7 policies: 1.12-2.19; the walk-roll ramp (the same quantity on the vy rungs)"),
+    ("gait", "ladders", "walk_drift_mm_s", "straight-walk sideways drift: |mean v_y| walking forward at 0.30 m/s (the vx +0.30 rung + the 10 s walk)", "mm/s", 10.0, 200.0, 3.0, "rig 11-30, n3best x 7 policies: 45-172 (all to the right); g = the drift noise (rung + walk vs P0: median 3.9, p90 10.4 mm/s), b = 1.15 x the worst"),
+    ("gait", "all", "arm_hits_walk", "arm hits while walking: ladder + handover segments with arm self-contact", "", 0.0, 5.0, 1.0, "decision (s6: 2 per hit, cap 10)"),
+    ("gait", "all", "arm_hits", "arm hits > 20 N over the whole exam (sum of self_contact.hits, Test 7 included)", "", 0.0, 50.0, 1.0, "decision (s6 cap)"),
+    ("between", "all", "stop_steps_median", "steps after a stop: median over the 17 stops of the foot lift-offs in the 4 s after the command drops", "", 1.0, 5.0, 2.0, "decision"),
+    ("between", "all", "stop_steps_max", "steps after a stop: the most lift-offs in one stop", "", 2.0, 10.0, 0.5, "decision"),
+    ("between", "all", "stop_stance_err_cm", "rest stance after a stop: median |(separation - 0.32, stagger)| at 3-4 s after the drop", "cm", 2.0, 8.0, 2.0, "decision"),
+    ("between", "ab", "next_cmd_dev_cm", "Test 7: |B's largest lateral offset in its first 2 s after A -> stop - from a clean stand| (median of 10)", "cm", 1.0, 8.0, 1.5, "rig 11-30, n3best x 7 policies: 3.1-6.8 + t58w_surg 20.3; b = 1.2 x the worst of the six (the first guess kept)"),
+    ("between", "ab", "next_cmd_roll_deg", "Test 7: |B's roll peak in its first 2 s after A -> stop - from a clean stand| (median of 10)", "deg", 0.25, 1.5, 1.0, "rig 11-30, n3best x 7 policies: 0.23-1.25; b = 1.2 x the worst"),
+    ("between", "ab", "next_cmd_along_cm", "Test 7: |B's distance along its direction in 2 s after A -> stop - from a clean stand| (median of 10)", "cm", 0.5, 4.0, 0.5, "rig 11-30, n3best x 7 policies: 1.24-3.17; b = 1.25 x the worst"),
+    ("between", "ab", "next_cmd_yaw_deg", "Test 7: |B's heading change in 2 s after A -> stop - from a clean stand| (median of 10)", "deg", 1.0, 5.0, 0.5, "rig 11-30, n3best x 7 policies: 2.26-3.97; b = 1.25 x the worst"),
 )
+E4_NEW_POINTS = round(sum(it[7] for it in E4_ITEMS), 6)    # N = 20
+E4_BASE_SCALE = round((100.0 - E4_NEW_POINTS) / 100.0, 6)  # 0.80
+
+
+def _e4_qualities():
+    """the eight quality totals = the v4 totals x E4_BASE_SCALE, the moved rows carried over, + the new rows"""
+    q = {k: v * E4_BASE_SCALE for k, v in QUALITIES.items()}
+    q["between"] = 0.0
+    for _k, (a, b, w) in E4_MOVE.items():
+        q[a] -= w * E4_BASE_SCALE; q[b] += w * E4_BASE_SCALE
+    for it in E4_ITEMS:
+        q[it[0]] += it[7]
+    return {k: round(v, 4) for k, v in q.items()}
+
+
+E4_QUALITIES = _e4_qualities()   # survival 8, stability 24.8, tracking 16, gait 16, energy 8, pushes 8, homing 8, between 11.2 = 100
 
 
 def _median(v):
@@ -1371,7 +1399,7 @@ def _moving(seg):
     return bool(seg) and any(abs(c) > 1e-9 for c in (seg.get("cmd") or [0, 0, 0]))
 
 
-def _stance_at(seg, rows, w=S7_STOP_W):
+def _stance_at(seg, rows, w=E4_STOP_W):
     """(separation, stagger) at rest = the mean over [w - 1, w) s after the command dropped: the segment's own 50 Hz sep_end / stag_end
     (its last second) when it lasted w; a longer zero-command segment (the 120 s stand after walking) from the record's rows (5 Hz)"""
     if seg.get("dur") is not None and abs(seg["dur"] - w) <= 0.1 and seg.get("sep_end") is not None:
@@ -1391,133 +1419,239 @@ def _stance_at(seg, rows, w=S7_STOP_W):
     return sum(r[si] for r in win) / len(win), sum(r[gi] for r in win) / len(win)
 
 
-def s7_stops(ladders, enc, ab):
-    """every stop of the exam = a zero-command segment right after a moving one, on perfect encoders (or the world's own): the ladders' 6
-    stops (each ladder top) + the 120 s stand after the 10 s walk at 0.30, Test 6's P0 settle after its 8 s walk at 0.30, Test 7's 10
-    stops (A -> stop). Not counted: Test 6's other settles (an offset pattern lands on the same frame), the homing arrivals (the approach
-    slows down on its own; 1 s hold, then the balance policy), the pushes (no stop). Per stop: steps = foot lift-offs in the first
-    S7_STOP_W s, stance error = 100 |(sep - 0.32, stag - 0)| cm at rest (3-4 s); a stop that fell = S7_FALL."""
-    out = []
+def _half(name):
+    """a ladder rung name ('vx+0.50') -> its half ('vx', +1); anything else -> None"""
+    if not name or name[:2] not in ("vx", "vy", "wz") or len(name) < 4 or name[2] not in "+-":
+        return None
+    return name[:2], (1 if name[2] == "+" else -1)
 
-    def add(src, seg, prev, rows=None):
-        row = {"src": src, "name": seg.get("name"), "after": prev.get("name"), "cmd_before": prev.get("cmd")}
-        if seg.get("fell"):
-            row.update({"fell": True, "steps": S7_FALL["steps"], "err_cm": S7_FALL["err_cm"]})
+
+def e4_ab_marked(ab, z_stand, tilt_fail_deg=None):
+    """Test 7 with the v3 hard fails applied (a DEEP COPY: an ab: segment whose tilt / floor contact / height / arm envelope fails is marked
+    fell = 'hard: <why>', like a ladder rung in hard_fails) -> (copy, [the hard-failed segment names with why])"""
+    import copy
+    if not ab:
+        return ab, []
+    tf = TILT_FAIL_DEG if tilt_fail_deg is None else tilt_fail_deg
+    A = copy.deepcopy(ab); hard = []
+    for s in A.get("segments") or []:
+        n = s.get("name") or ""
+        if not n.startswith("ab:") or s.get("fell"):
+            continue
+        why = _enc_hard(s, z_stand, tf)
+        if why:
+            s["fell"] = f"hard: {why}"; hard.append([n, why])
+    return A, hard
+
+
+def e4_stops(ladders, ab):
+    """EVERY stop of the exam = a zero-command segment right after a moving one: the ladders' 6 tops (one per half: vx / vy / wz, + / -),
+    the 120 s stand after the 10 s walk at 0.30 ("walk_stand" after "walk_pre"), Test 7's 10 stops ("ab:<pair>:stop" after its A) =
+    E4_STOPS_EXPECTED (17) slots. Not counted: the homing arrivals (the approach slows down on its own, then a 1 s hold and the balance
+    policy), the pushes (no stop). ladders / ab = the HARD-FAIL-MARKED copies. Per stop: steps = foot lift-offs in the first E4_STOP_W s,
+    stance error = 100 |(sep - 0.32, stag - 0)| cm at rest (3-4 s). A stop that fell, whose moving segment before it fell / hard-failed, or
+    that was never reached because its ladder half / Test 7 item recorded a fall (or the test ended on a fall) = E4_FALL (10 lift-offs,
+    30 cm): a fall cannot improve a median. A slot that is absent WITHOUT such a fall = missing -> the record is incomplete.
+    -> (rows, check {expected, read, fell, missing [...], ok})"""
+    rows = []
+
+    def row(src, slot, seg, prev, rows_=None):
+        r = {"src": src, "slot": slot, "name": seg.get("name"), "after": prev.get("name"), "cmd_before": prev.get("cmd")}
+        if seg.get("fell") or prev.get("fell"):
+            r.update({"fell": str(seg.get("fell") or f"{prev.get('name')}: {prev.get('fell')}"), "steps": E4_FALL["steps"], "err_cm": E4_FALL["err_cm"]})
         else:
             lt = seg.get("lift_t")
-            row["steps"] = sum(1 for t in lt if t < S7_STOP_W) if lt is not None else sum(seg.get("lifts") or [0])
-            sep, stag = _stance_at(seg, rows)
+            r["steps"] = sum(1 for t in lt if t < E4_STOP_W) if lt is not None else sum(seg.get("lifts") or [0])
+            sep, stag = _stance_at(seg, rows_)
             if sep is not None and stag is not None:
-                row.update({"sep": round(sep, 4), "stag": round(stag, 4),
-                            "err_cm": round(100.0 * ((sep - S7_NOMINAL_SEP) ** 2 + (stag - S7_NOMINAL_STAG) ** 2) ** 0.5, 2)})
-        out.append(row)
+                r.update({"sep": round(sep, 4), "stag": round(stag, 4),
+                          "err_cm": round(100.0 * ((sep - E4_NOMINAL_SEP) ** 2 + (stag - E4_NOMINAL_STAG) ** 2) ** 0.5, 2)})
+        return r
 
+    got = {}
     L = (ladders or {}).get("segments") or []
     for i, s in enumerate(L[1:], 1):
         p = L[i - 1]
-        if p.get("name") == "reset" or p.get("fell") or not _moving(p):
+        if p.get("name") == "reset" or not _moving(p):
             continue
-        if s.get("name") == "stop" or (s.get("name") == "walk_stand" and p.get("name") == "walk_pre"):
-            add("ladders", s, p, rows=(ladders or {}).get("rows"))
-    E = (enc or {}).get("segments") or []
-    for i, s in enumerate(E[1:], 1):
-        if s.get("name") == "enc:P0:settle" and E[i - 1].get("name") == "enc:pre" and not E[i - 1].get("fell"):
-            add("enc", s, E[i - 1])
+        if s.get("name") == "stop" and _half(p.get("name")):
+            sl = "%s%s" % (_half(p["name"])[0], "+" if _half(p["name"])[1] > 0 else "-")
+            got[sl] = row("ladders", sl, s, p, (ladders or {}).get("rows"))
+        elif s.get("name") == "walk_stand" and p.get("name") == "walk_pre":
+            got["walk_stand"] = row("ladders", "walk_stand", s, p, (ladders or {}).get("rows"))
     A = (ab or {}).get("segments") or []
     for i, s in enumerate(A[1:], 1):
         n, p = s.get("name") or "", A[i - 1]
-        if n.startswith("ab:") and n.endswith(":stop") and (p.get("name") or "") == n[:-4] + "A" and not p.get("fell"):
-            add("ab", s, p)
-    return out
+        if n.startswith("ab:") and n.endswith(":stop") and (p.get("name") or "") == n[:-4] + "A":
+            got[n.split(":")[1]] = row("ab", n.split(":")[1], s, p)
+    slots = [f"{ax}{sg}" for ax in ("vx", "vy", "wz") for sg in "+-"] + ["walk_stand"] + [p for p, _a, _r in E4_AB_PAIRS]
+    lf = [f.get("seg") for f in (ladders or {}).get("falls") or []]
+    l_end = bool(ladders) and (ladders.get("result") or "DONE") != "DONE"
+    af = [f.get("seg") or "" for f in (ab or {}).get("falls") or []]
+    a_end = bool(ab) and (ab.get("result") or "DONE") != "DONE"
+    missing = []
+    for sl in slots:
+        if sl in got:
+            rows.append(got[sl]); continue
+        if sl == "walk_stand":
+            why = "fell before it" if (any(x in ("walk_pre", "walk_stand") for x in lf) or l_end) and ladders else None
+        elif sl[:2] in ("vx", "vy", "wz"):
+            why = "fell in its half" if (any(_half(x) == (sl[:2], 1 if sl[2] == "+" else -1) for x in lf) or l_end) and ladders else None
+        else:
+            why = "fell in its item" if (any(x.startswith(f"ab:{sl}:") for x in af) or a_end) and ab else None
+        if why:
+            rows.append({"src": "ab" if sl.startswith("p") else "ladders", "slot": sl, "fell": f"not reached ({why})", "steps": E4_FALL["steps"], "err_cm": E4_FALL["err_cm"]})
+        else:
+            missing.append(sl)
+    read = len(rows)
+    chk = {"expected": E4_STOPS_EXPECTED, "read": read, "fell": sum(1 for r in rows if r.get("fell")), "missing": missing,
+           "ok": read == E4_STOPS_EXPECTED and not missing}
+    return rows, chk
 
 
-def s7_vy_roll(ladders, tops=None):
-    """mean over the vy rungs |vy| >= S7_VY_ROLL_MIN (both signs, the ladder's own tops) of the rung's lean.roll_dev = mean |roll - roll_ref|
-    over its steady window at 50 Hz (roll_ref = the 60 s stand's mean roll; the commander computes both under its "s7" plan line). A rung
-    that fell or was not reached = S7_FALL roll. None = no segment carries "lean" (a record before Exam #4)."""
-    L = [s for s in (ladders or {}).get("segments") or [] if s.get("name") != "reset"]
-    if not any("lean" in s for s in L):
+def _rung_lean(L, cmds, key):
+    """mean over the rungs `cmds` [(axis, c)] of their lean[key] (a rung that fell, hard-failed or was not reached = E4_FALL dev_deg) ->
+    (value, per-rung rows); None when no rung carries a lean block (the record was not run with the "s7" plan line)"""
+    segs = [s for s in (L or {}).get("segments") or [] if s.get("name") != "reset"]
+    if not any(key in (s.get("lean") or {}) for s in segs):
         return None, None
-    top = (tops or E3_REV3_LADDER_TOPS)["vy"]
-    want = [round(sg * 0.05 * k, 2) for sg, tp in ((1, top[0]), (-1, top[1])) for k in range(1, int(round(tp / 0.05)) + 1) if 0.05 * k >= S7_VY_ROLL_MIN - 1e-9]
-    by = {round(s["cmd"][1], 2): s for s in L if str(s.get("name", "")).startswith("vy") and s.get("cmd")}
+    by = {}
+    for s in segs:
+        ax = _axis(s["cmd"]) if s.get("cmd") and _half(s.get("name")) else None
+        if ax:
+            by[(ax, round(s["cmd"][("vx", "vy", "wz").index(ax)], 2))] = s
     rows = []
-    for c in want:
-        s = by.get(c)
-        v = (s.get("lean") or {}).get("roll_dev") if s and not s.get("fell") else None
-        rows.append({"vy": c, "roll_dev": v, "fell": v is None})
-    vals = [r["roll_dev"] if r["roll_dev"] is not None else S7_FALL["roll_deg"] for r in rows]
+    for ax, c in cmds:
+        s = by.get((ax, c))
+        v = (s.get("lean") or {}).get(key) if s and not s.get("fell") else None
+        rows.append({"rung": f"{ax}{c:+.2f}", key: v, "fell": None if v is not None else ("not reached" if s is None else str(s.get("fell") or "no lean"))})
+    vals = [r[key] if r[key] is not None else E4_FALL["dev_deg"] for r in rows]
     return round(sum(vals) / len(vals), 3), rows
 
 
-def s7_next_cmd(ab):
-    """Test 7: per pair (A -> stop -> B) B's first meas s: dev = the largest |lateral offset| of the base from B's commanded direction (from
-    B's start point, B's heading at its start), roll = the largest |roll - the pair's own settled stand roll|; MINUS the same numbers of B
-    from a clean settled stand (its ref: reset, the same stand time, no A). A pair whose A / stop / B or ref fell (or was not reached) =
-    S7_FALL. -> (median dev cm, median roll deg, per-pair rows); None when Test 7 did not run."""
-    if not ab or not ab.get("segments"):
-        return None, None, None
-    by = {s.get("name"): s for s in ab["segments"]}
-    pairs = ab.get("pairs") or [{"id": p, "A": list(a), "ref": r} for p, a, r in S7_AB_PAIRS]
+def e4_lean(L, tops):
+    """the three lean rows from the marked ladder: vy_roll (the vy rungs |vy| >= 0.20), walk_roll_dev (the vx + wz rungs), walk_pitch_dev
+    (every rung); each = mean of the rungs' mean |angle - the 60 s stand's mean angle| over the steady window (from 1.5 s, 50 Hz)"""
+    rr = lambda ax, thr=0.0: [(ax, c) for c in ladder_commands(ax, thr, tops)]
+    vy, nonvy, allr = rr("vy", E4_VY_ROLL_MIN), rr("vx") + rr("wz"), rr("vx") + rr("vy") + rr("wz")   # rev 3: 6, 50, 62 rungs
+    vr, vrows = _rung_lean(L, vy, "roll_dev")
+    wr, wrows = _rung_lean(L, nonvy, "roll_dev")
+    wp, prows = _rung_lean(L, allr, "pitch_dev")
+    return {"vy_roll_deg": vr, "walk_roll_dev_deg": wr, "walk_pitch_dev_deg": wp}, {"vy_rungs": vrows, "roll_rungs": wrows, "pitch_rungs": prows}
 
-    def m(name):
-        s = by.get(name)
-        ok = s is not None and not s.get("fell") and (s.get("ab") or {}).get("roll_peak_deg") is not None
-        return s["ab"] if ok else None
+
+def e4_drift(L):
+    """straight-walk sideways drift (mm/s) = |1000 x the n-weighted mean body-frame v_y| over E4_DRIFT_SEGS (the vx +0.30 rung's 2.5 s and the
+    10 s walk's 8.5 s steady windows, sim truth). One definition in every world. A segment that fell / hard-failed or was not reached =
+    E4_FALL vy_mm_s. Worked: rung -0.0021 m/s x 125 samples, walk -0.0124 x 425 -> |-0.0101| x 1000 = 10.1 mm/s (to the right)."""
+    segs = {s.get("name"): s for s in (L or {}).get("segments") or [] if s.get("name") != "reset"}
+    if not segs:
+        return None, None
+    det, num, den, bad = {}, 0.0, 0, []
+    for n in E4_DRIFT_SEGS:
+        s = segs.get(n)
+        if s is None or s.get("fell") or not s.get("v_true") or not s.get("n_steady"):
+            bad.append(f"{n}: {'not reached' if s is None else (s.get('fell') or 'no v_true')}"); continue
+        det[n] = {"vy": s["v_true"][1], "n": s["n_steady"]}
+        num += s["v_true"][1] * s["n_steady"]; den += s["n_steady"]
+    if bad:
+        return E4_FALL["vy_mm_s"], dict(det, fell=bad)
+    v = num / den
+    return round(abs(1000.0 * v), 1), dict(det, vy_signed_mm_s=round(1000.0 * v, 1), side="left" if v > 0 else "right")
+
+
+def e4_next_cmd(ab):
+    """Test 7 (the marked copy): per pair (A -> stop -> B) B's first `meas` s against the same B from a clean settled stand (its ref), each
+    as |pair - clean ref|: dev = |100 (lat_max_pair - lat_max_ref)| cm (lat_max = the largest |lateral offset| from B's commanded line),
+    roll = |roll_peak_pair - roll_peak_ref| deg, along = |100 (along_pair - along_ref)| cm, yaw = |yaw_change_pair - yaw_change_ref| deg; each
+    the MEDIAN over the 10 pairs. ABSOLUTE (rig 2026-11-30): the first proposal's signed pair - ref paid full points to a policy whose clean
+    B is itself bad (t58w_surg in n3best: rfwd's B 32 cm off its line in 2 s -> 7 pairs at -19 .. -29 cm); A's leftovers move the next
+    command either way. A pair whose reset / A / stop / B or whose ref fell, hard-failed or was not reached = E4_FALL. None = Test 7 did not
+    run. Worked (s6_seed_cover, n3best): p09 lat_max 0.1049 vs rfwd 0.0513 -> |10.49 - 5.13| = 5.36 cm; the median of the 10 = 2.19 cm."""
+    if not ab or not ab.get("segments"):
+        return None, None
+    by = {s.get("name"): s for s in ab["segments"]}
+    pairs = ab.get("pairs") or [{"id": p, "A": list(a), "ref": r} for p, a, r in E4_AB_PAIRS]
+
+    def ok(item, parts):
+        segs = [by.get(f"ab:{item}:{x}") for x in parts]
+        return all(s is not None and not s.get("fell") for s in segs) and (segs[-1].get("ab") or {}).get("roll_peak_deg") is not None
     rows = []
     for p in pairs:
-        c, r = m(f"ab:{p['id']}:B"), m(f"ab:{p['ref']}:B")
         row = {"id": p["id"], "A": p.get("A"), "ref": p["ref"]}
-        if c is None or r is None:
-            row.update({"fell": True, "dev_cm": S7_FALL["dev_cm"], "roll_deg": S7_FALL["roll_deg"]})
+        if not (ok(p["id"], ("reset", "A", "stop", "B")) and ok(p["ref"], ("reset", "stand", "hold", "B"))):
+            row.update({"fell": True, "dev_cm": E4_FALL["dev_cm"], "roll_deg": E4_FALL["roll_deg"], "along_cm": E4_FALL["along_cm"], "yaw_deg": E4_FALL["yaw_deg"]})
         else:
-            row.update({"dev_cm": round(100.0 * (c["lat_max_m"] - r["lat_max_m"]), 2), "roll_deg": round(c["roll_peak_deg"] - r["roll_peak_deg"], 3),
-                        "carry": {k: c.get(k) for k in ("lat_max_m", "lat_end_m", "roll_peak_deg")}, "clean": {k: r.get(k) for k in ("lat_max_m", "lat_end_m", "roll_peak_deg")}})
+            c, r = by[f"ab:{p['id']}:B"]["ab"], by[f"ab:{p['ref']}:B"]["ab"]
+            row.update({"dev_cm": round(abs(100.0 * (c["lat_max_m"] - r["lat_max_m"])), 2), "roll_deg": round(abs(c["roll_peak_deg"] - r["roll_peak_deg"]), 3),
+                        "along_cm": round(abs(100.0 * ((c.get("along_m") or 0.0) - (r.get("along_m") or 0.0))), 2),
+                        "yaw_deg": round(abs(c["yaw_change_deg"] - r["yaw_change_deg"]), 2),
+                        "carry": {k: c.get(k) for k in ("lat_max_m", "lat_end_m", "along_m", "yaw_change_deg", "roll_peak_deg")},
+                        "clean": {k: r.get(k) for k in ("lat_max_m", "lat_end_m", "along_m", "yaw_change_deg", "roll_peak_deg")}})
         rows.append(row)
-    return _median([x["dev_cm"] for x in rows]), _median([x["roll_deg"] for x in rows]), rows
+    return {"next_cmd_dev_cm": _median([x["dev_cm"] for x in rows]), "next_cmd_roll_deg": _median([x["roll_deg"] for x in rows]),
+            "next_cmd_along_cm": _median([x["along_cm"] for x in rows]), "next_cmd_yaw_deg": _median([x["yaw_deg"] for x in rows])}, rows
 
 
 def ab_plan_line(x=-3.0, y=0.0, yaw=180.0):
     """the commander's plan line of Test 7: 'ab X Y YAW settle:a:stop:b:meas ref=vx,vy,wz;...;pair=vx,vy,wz>ref;...' (refs first)"""
-    t = ":".join(f"{S7_AB_TIMING[k]:g}" for k in ("settle", "a", "stop", "b", "meas"))
+    t = ":".join(f"{E4_AB_TIMING[k]:g}" for k in ("settle", "a", "stop", "b", "meas"))
     v = lambda c: ",".join(f"{x_:g}" for x_ in c)
-    items = [f"{r}={v(c)}" for r, c in S7_AB_REFS] + [f"{p}={v(a)}>{r}" for p, a, r in S7_AB_PAIRS]
+    items = [f"{r}={v(c)}" for r, c in E4_AB_REFS] + [f"{p}={v(a)}>{r}" for p, a, r in E4_AB_PAIRS]
     return f"ab {x:g} {y:g} {yaw:g} {t} {';'.join(items)}"
 
 
 def ab_check(ab):
-    """did the record run exactly Test 7's table (pairs, refs, timing)?"""
+    """did the record run exactly Test 7's table (pairs, refs, timing)? None = no Test 7 record"""
     if not ab:
         return None
-    want = {"pairs": [[p, list(a), r] for p, a, r in S7_AB_PAIRS], "refs": [[r, list(c)] for r, c in S7_AB_REFS], "timing": S7_AB_TIMING}
+    want = {"pairs": [[p, list(a), r] for p, a, r in E4_AB_PAIRS], "refs": [[r, list(c)] for r, c in E4_AB_REFS], "timing": E4_AB_TIMING}
     got = {"pairs": [[p.get("id"), p.get("A"), p.get("ref")] for p in ab.get("pairs") or []], "refs": [[r.get("id"), r.get("B")] for r in ab.get("refs") or []],
            "timing": ab.get("timing")}
     return {"match": json.dumps(want, sort_keys=True) == json.dumps(got, sort_keys=True), "n_pairs": len(got["pairs"]), "n_refs": len(got["refs"])}
 
 
-def s7_margin(enc, es, tilt_fail_deg=None):
-    """Test 6's margin pattern PM (plant world, record enc.enc_margin): PM - P0 of the same run -> (|walk vy change| mm/s, the PM stand's base
-    drift cm, detail); a PM stand / walk that fell, hard-failed or was not reached (or a P0 walk not measured) = S7_FALL. (None, None, None)
-    = no PM in the record (the stock world, every record before Exam #4)."""
-    mg = (enc or {}).get("enc_margin")
-    if not mg:
-        return None, None, None
-    tf = TILT_FAIL_DEG if tilt_fail_deg is None else tilt_fail_deg
-    z = es.get("z_stand")
-    ph = {}
-    for s in enc.get("segments") or []:
-        e = s.get("enc") or {}
-        if e.get("pattern") == "PM": ph[e.get("phase")] = s
-    bad = [f"{n}: {_enc_hard(ph[n], z, tf)}" for n in ("pre", "settle", "stand", "walk") if n in ph and _enc_hard(ph[n], z, tf)]
-    bad += [f"{n}: not reached" for n in ("stand", "walk") if n not in ph or not (ph[n].get("enc") or {}).get("T")]
-    b_vy = ((es.get("base") or {}).get("walk") or {}).get("vy")
-    det = {"scale": mg.get("scale"), "fell": bad}
-    if bad or b_vy is None:
-        return S7_FALL["vy_mm_s"], S7_FALL["drift_cm"], dict(det, why="PM fell / not measured" if bad else "P0 walk not measured")
-    e_s, e_w = ph["stand"]["enc"], ph["walk"]["enc"]
-    vy = abs(1000.0 * (e_w["vy"] - b_vy)); dr = 100.0 * (e_s["drift_fwd"] ** 2 + e_s["drift_lat"] ** 2) ** 0.5
-    det.update({"walk_vy_mm_s": round(1000.0 * e_w["vy"], 1), "p0_walk_vy_mm_s": round(1000.0 * b_vy, 1), "stand_lifts": sum(ph["stand"].get("lifts") or [0])})
-    return round(vy, 1), round(dr, 2), det
+def e4_ladder_check(L, tops):
+    """the rev-3 ladder ran (ladder_check) -- a rung absent because its half recorded a fall (the commander resumes at the next half) or the
+    ladder ended on a fall is not a gap; an EXTRA rung (a rig that ignored HOMING_LADDER_TOPS) or an unexplained absent rung is"""
+    if not L or not L.get("segments"):
+        return {"ok": False, "why": "no ladder record"}
+    lc = ladder_check(L, tops)
+    halves = {_half(f.get("seg")) for f in L.get("falls") or []}
+    ended = (L.get("result") or "DONE") != "DONE"
+    gaps = [r for r in lc["missing"] if not (ended or _half(r) in halves)]
+    return dict(lc, ok=not lc["extra"] and not gaps, gaps=gaps, why=None if not lc["extra"] and not gaps else
+                f"extra {', '.join(lc['extra'][:6]) or '-'}; absent without a fall {', '.join(gaps[:6]) or '-'}")
+
+
+def e4_plant_check(ladders, plant):
+    """THE check that the world's encoder offsets are in effect (Test 6 does not run in Exam #4): the plant world -> the ladders record names
+    the 27 offsets it was given (enc_base) and over the 60 s stand (a) the sim's mean applied offset equals the base on the static joints
+    (E4_STATIC_JOINTS, within E4_ECHO_TOL; flex / play move the others with the load) and (b) the stack's observed - true joint angle equals
+    the sim's mean applied offset on all 13 leg + torso joints within ENC_INJ_TOL (what MovementModule reads IS miscalibrated). The stock
+    world -> no offsets may be applied (no enc_base). -> {ok, world, ...}"""
+    base = (ladders or {}).get("enc_base")
+    stand = next((s for s in (ladders or {}).get("segments") or [] if s.get("name") == "stand"), None) or {}
+    if not plant:
+        return {"ok": not base, "world": "stock", "why": None if not base else "a stock-world record carries enc_base (offsets applied)"}
+    pe = stand.get("plant_enc") or {}
+    out = {"world": "plant", "n": pe.get("n"), "eo_n": pe.get("eo_n"), "tol_inj": ENC_INJ_TOL, "tol_echo": E4_ECHO_TOL}
+    why = []
+    if not base or len(base) != 27:
+        why.append("the ladders record carries no 27 plant offsets (enc_base): the commander never got them")
+    om, eo = pe.get("obs_minus_true"), pe.get("eo_mean")
+    if not om or not eo or len(om) != 13 or len(eo) != 13:
+        why.append("the 60 s stand has no observed - true / applied-offset means (plant_enc)")
+    if not why:
+        out["echo_err"] = round(max(abs(eo[j] - base[j]) for j in E4_STATIC_JOINTS), 6)
+        out["inj_err"] = round(max(abs(a - b) for a, b in zip(om, eo)), 6)
+        out["max_abs_applied"] = round(max(abs(v) for v in eo), 4)
+        if out["echo_err"] > E4_ECHO_TOL:
+            why.append(f"the sim applies {1000 * out['echo_err']:.3f} mrad off the base on a static joint")
+        if out["inj_err"] > ENC_INJ_TOL:
+            why.append(f"observed - true is {1000 * out['inj_err']:.2f} mrad off the applied offsets (tol {1000 * ENC_INJ_TOL:g})")
+    out.update({"ok": not why, "why": "; ".join(why) or None})
+    return out
 
 
 def _self_contacts(node):
@@ -1532,90 +1666,126 @@ def _self_contacts(node):
             yield from _self_contacts(x)
 
 
-def s7_values(handover, ladders, pushes, homing, enc, ab, sc3, plant=None):
-    """the flat s7 numbers (meta.score.s7; a key is ABSENT when the record cannot give it, never 0) + their detail. sc3 = score_e3's dict
-    of the same record (the Test 6 summary, the constraint values, the metric values)."""
-    v, d = {}, {"version": "s7-1 (2026-11-30)"}
-    stops = s7_stops(ladders, enc, ab)
-    d["stops"] = stops
+def e4_values(handover, L, pushes, homing, A, tops):
+    """the new rows' values (None = the record cannot give it -> 0 points, named in e4.missing, the record incomplete) + their detail.
+    L / A = the hard-fail-marked ladder / Test 7 copies; handover / pushes / homing as recorded (only their arm contacts are read)."""
+    V, D = {}, {}
+    lean, D["lean"] = e4_lean(L, tops)
+    V.update(lean)
+    V["walk_drift_mm_s"], D["drift"] = e4_drift(L)
+    segs = {s.get("name"): s for s in (L or {}).get("segments") or [] if s.get("name") != "reset"}
+    for key, nm in (("stand", "stand"), ("wstand", "walk_stand")):
+        s = segs.get(nm)
+        if s is None and not segs:
+            V[f"{key}_lifts_coarse"] = V[f"{key}_sway"] = None; continue
+        if s is None or s.get("fell"):
+            V[f"{key}_lifts_coarse"], V[f"{key}_sway"] = E4_FALL["lifts"], E4_FALL["sway"]; continue
+        V[f"{key}_lifts_coarse"] = sum(s["lifts"]) if s.get("lifts") else None
+        x = s.get("v_true_std")
+        V[f"{key}_sway"] = round(float(x[1]), 5) if x and len(x) > 1 and x[1] is not None else None
+    hs = list((L or {}).get("segments") or []) + [s for h in handover or [] for s in (h or {}).get("segments") or []]   # s6 / constraints.py
+    V["arm_hits_walk"] = sum(1 for s in hs if (s.get("self_contact") or {}).get("dur_s", 0) > 0) if any("self_contact" in s for s in hs) else None
+    scs = list(_self_contacts([handover, L, pushes, homing, A]))
+    V["arm_hits"] = int(sum(x["hits"] for x in scs)) if scs and all(x.get("hits") is not None for x in scs) else None
+    stops, D["stops_check"] = e4_stops(L, A)
+    D["stops"] = stops
     if stops:
-        v["stop_n"] = len(stops)
-        v["stop_steps_median"] = _median([s["steps"] for s in stops])
-        v["stop_steps_max"] = max(s["steps"] for s in stops)
+        V["stop_steps_median"] = _median([s["steps"] for s in stops])
+        V["stop_steps_max"] = max(s["steps"] for s in stops)
         e = [s["err_cm"] for s in stops if s.get("err_cm") is not None]
-        if e: v["stop_stance_err_cm"] = _median(e)
-    dev, roll, pairs = s7_next_cmd(ab)
-    d["pairs"], d["ab_check"] = pairs, ab_check(ab)
-    if dev is not None: v["next_cmd_dev_cm"] = dev
-    if roll is not None: v["next_cmd_roll_deg"] = roll
-    vr, vrows = s7_vy_roll(ladders)
-    d["vy_rungs"] = vrows
-    if vr is not None: v["vy_roll_deg"] = vr
-    es = sc3.get("enc") or {}
-    p6 = (((es.get("info") or {}).get("patterns") or {}).get("P6") or {}).get("d") or {}
-    if p6.get("walk_vy") is not None: v["p6_walk_vy_abs"] = round(abs(p6["walk_vy"]), 1)
-    b0 = ((es.get("base") or {}).get("walk") or {}).get("vy")
-    if plant and b0 is not None: v["plant_walk_vy_abs"] = round(abs(1000.0 * b0), 1)   # 18.6: the plant carries the robot's gap itself
-    wd = v.get("plant_walk_vy_abs") if plant else v.get("p6_walk_vy_abs")
-    if wd is not None: v["walk_drift_mm_s"] = wd
-    mv_, md_, mdet = s7_margin(enc, es)
-    d["margin"] = mdet
-    if mv_ is not None: v["margin_walk_vy"] = mv_
-    if md_ is not None: v["margin_stand_drift_cm"] = md_
-    # s6's penalty quantities (aspired-isaac-lab scripts/study/constraints.py, the same definitions) + its rung-bonus shares
-    segs = list((ladders or {}).get("segments") or []) + [s for h in handover or [] for s in (h or {}).get("segments") or []]
-    if any("self_contact" in s for s in segs):
-        v["arm_hits_walk"] = sum(1 for s in segs if (s.get("self_contact") or {}).get("dur_s", 0) > 0)
-    scs = list(_self_contacts([handover, ladders, pushes, homing, enc, ab]))
-    if scs and all(x.get("hits") is not None for x in scs):
-        v["arm_hits"] = int(sum(x["hits"] for x in scs))
-    mv = {m["key"]: m.get("value") for m in sc3.get("metrics") or []}
-    cv = {c["name"]: c.get("value") for c in sc3.get("constraints") or []}
-    for k in ("stand_lifts", "wstand_lifts"):
-        if mv.get(k) is not None: v[k] = mv[k]
-    for k, nm in (("stand_sway", "stand"), ("wstand_sway", "walk_stand")):
-        x = next((s.get("v_true_std") for s in (ladders or {}).get("segments") or [] if s.get("name") == nm), None)
-        if x and len(x) > 1 and x[1] is not None: v[k] = round(float(x[1]), 5)
-    if cv.get("enc_stand_drift") is not None: v["p5_drift_cm"] = cv["enc_stand_drift"]
-    if cv.get("enc_stand_lifts") is not None: v["p5_lifts"] = cv["enc_stand_lifts"]
-    for k in ("walks_vy", "walks_wz"):
-        if cv.get(k) is not None: v[k] = cv[k]
-    return v, d
+        V["stop_stance_err_cm"] = _median(e) if len(e) == len(stops) else None   # a measured stop without a rest stance = not measured
+    nc, D["pairs"] = e4_next_cmd(A)
+    V.update(nc or {k: None for k in ("next_cmd_dev_cm", "next_cmd_roll_deg", "next_cmd_along_cm", "next_cmd_yaw_deg")})
+    return V, D
 
 
-def score_e4(handover, ladders, pushes, homing, enc=None, ab=None, n_homing=10, cal=None, tilt_fail_deg=None, track_floor=None, tilt_floor_deg=None,
-             rev=3, p5_stands=None, plant=None):
-    """EXAM #4 (section 18; the table OPEN): score_e3(rev=3) of the same record, every row x E4_CORE, + the E4_ITEMS rows (meta.score.s7 values
-    through their ramps; a value the record cannot give = 0 points + named in e4.missing). Keys as score_e3 (fleetdeck, the study's readers)
-    + exam 4, s7 (flat), s7_detail, e4 {core, qualities, items, missing, world, score_e3, parts_e3}; constraints = Exam #3's + ab_no_falls.
-    plant = meta.plant of the record (None = the stock world)."""
-    sc = score_e3(handover, ladders, pushes, homing, enc=enc, n_homing=n_homing, cal=cal, tilt_fail_deg=tilt_fail_deg, track_floor=track_floor,
-                  tilt_floor_deg=tilt_floor_deg, rev=rev, p5_stands=p5_stands)
-    s3, p3 = sc["score"], dict(sc["parts"])
-    V, D = s7_values(handover, ladders, pushes, homing, enc, ab, sc, plant=plant)
-    M = sc["metrics"]
-    for m in M:   # the Exam #3 rows keep their quality, ramp and value; their weight shrinks to E4_CORE of what it was
-        m["w"] = round(m["w"] * E4_CORE, 4); m["pts"] = round(m["w"] * m["s"], 3); m["e3_quality"] = m["quality"]; m["quality"] = "core"
+def score_e4(handover, ladders, pushes, homing, ab=None, n_homing=10, cal=None, tilt_fail_deg=None, track_floor=None, tilt_floor_deg=None, plant=None):
+    """EXAM #4 (section 18): the base rows (score_v3's rows with the v4 table on the rev-3 ladder = Exam #2 v4 under the rev-3 rules, every
+    weight x E4_BASE_SCALE, E4_DROP removed, E4_MOVE re-assigned) + the E4_ITEMS rows on the hard-fail-marked copies; parts over E4_QUALITIES.
+    plant = meta.plant of the record (None = the stock world). Keys: version 9, exam 4, rev 3 (the tests' revision = the rev-3 ladder), score,
+    parts, weights, tests, falls, metrics, cal, calib, constraints, feasible, complete, checks, incomplete, v3 {hard, thresholds, z_stand,
+    details}, e4 {rev, base_scale, new_points, qualities, items, move, drop, missing, world, rules, detail}."""
+    tops = ladder_tops(3)
+    C, cver = (cal, "given") if cal is not None else load_cal_v4()
+    out = {}
+    sc = score_v3(handover, ladders, pushes, homing, n_homing=n_homing, cal=C, tilt_fail_deg=tilt_fail_deg, _v4=True, _out=out, tops=tops)
+    L, P = out["L"], out["P"]
+    inf = sc["v3"]["info"]
+    A, ab_hard = e4_ab_marked(ab, inf.get("z_stand"), tilt_fail_deg)
+    M = []
+    for m in sc["metrics"]:
+        if m["key"] in E4_DROP:
+            continue
+        m["w_v4"] = m["w"]; m["w"] = round(m["w"] * E4_BASE_SCALE, 4); m["pts"] = round(m["w"] * m["s"], 3)
+        if m["key"] in E4_MOVE:
+            m["quality"] = E4_MOVE[m["key"]][1]
+        M.append(m)
+    V, D = e4_values(handover, L, pushes, homing, A, tops)
     missing = []
-    for q, key, label, unit, g, b, w, prov in E4_ITEMS:
+    for q, test, key, label, unit, g, b, w, basis in E4_ITEMS:
         x = V.get(key)
         if x is None: missing.append(key)
         s = ramp(x, g, b)
-        M.append({"quality": q, "test": "ab" if key.startswith("next_cmd") else "s7", "key": key, "label": label + ("" if x is not None else " -- NOT MEASURED"),
-                  "value": None if x is None else round(float(x), 5), "unit": unit, "g": g, "b": b, "w": w, "s": round(s, 3), "pts": round(w * s, 3), "prov": prov})
-    sc["parts"] = {q: round(sum(m["pts"] for m in M if m["quality"] == q), 1) for q in E4_QUALITIES}
-    sc["tests"] = {}
+        M.append({"quality": q, "test": test, "key": key, "label": label + ("" if x is not None else " -- NOT MEASURED"),
+                  "value": None if x is None else round(float(x), 5), "unit": unit, "g": g, "b": b, "w": w, "s": round(s, 3), "pts": round(w * s, 3),
+                  "prov": basis.startswith("first guess")})
+    parts = {q: round(sum(m["pts"] for m in M if m["quality"] == q), 1) for q in E4_QUALITIES}
+    tests = {}
     for m in M:
-        sc["tests"][m["test"]] = round(sc["tests"].get(m["test"], 0.0) + m["pts"], 1)
-    sc["score"] = round(sum(sc["parts"].values()), 1)
-    sc["version"] = 8; sc["exam"] = 4; sc["weights"] = E4_QUALITIES
-    sc["s7"], sc["s7_detail"] = V, D
-    na = len(ab.get("falls") or []) if (ab and ab.get("segments")) else None   # the commander lists every fall (each one reset on the spot)
-    sc["constraints"] = sc["constraints"] + [{"name": "ab_no_falls", "value": na, "threshold": 0, "sense": "<=", "c": 1.0 if na is None else float(na), "pass": na == 0,
-                                              "provisional": False, "detail": "Test 7 did not run" if na is None else f"falls in Test 7 (A -> stop -> B): {na}"}]
-    sc["feasible"] = all(c["pass"] for c in sc["constraints"])
-    if ab and ab.get("falls"):
-        sc["falls"] = sc["falls"] + [["ab", f"{f.get('seg')}: {f.get('why')}"] for f in ab["falls"]]
-    sc["e4"] = {"rev": 1, "core": E4_CORE, "qualities": E4_QUALITIES, "items": [list(i[:7]) for i in E4_ITEMS], "missing": missing,
-                "world": (plant or {}).get("name") if plant else "stock", "score_e3": s3, "parts_e3": p3, "status": "PROPOSAL (OPEN, 2026-11-30)"}
-    return sc
+        tests[m["test"]] = round(tests.get(m["test"], 0.0) + m["pts"], 1)
+    # CONSTRAINTS (feasibility, separate from the points; a study picks which it enforces): no_falls (Tests 0, 1, 3 incl. hard fails),
+    # walks_vx / vy / wz over EVERY rung of the rev-3 ladder (E3_WALK_MIN_CMD), track_floor_vx / vy / wz08, tilt_floor (constraints_v4),
+    # stand_quiet (constraints_e3's), ab_no_falls (Test 7: commander falls + hard fails), arm_hits_walk (<= 0)
+    shell = {"metrics": M}
+    cons = constraints_v4(shell, L, P, track_floor, tilt_floor_deg, walk_min=E3_WALK_MIN_CMD, tops=tops)
+    cons += [c for c in constraints_e3({"ran": False}, L, metrics=M) if c["name"] == "stand_quiet"]
+    nf = (len(ab.get("falls") or []) + len(ab_hard)) if (ab and ab.get("segments")) else None
+    cons.append({"name": "ab_no_falls", "value": nf, "threshold": 0, "sense": "<=", "c": 1.0 if nf is None else float(nf), "pass": nf == 0, "provisional": False,
+                 "detail": "Test 7 did not run" if nf is None else f"falls in Test 7 (A -> stop -> B): {len(ab.get('falls') or [])} + hard fails {len(ab_hard)}"})
+    ah = V.get("arm_hits_walk")
+    cons.append({"name": "arm_hits_walk", "value": ah, "threshold": 0, "sense": "<=", "c": 1.0 if ah is None else float(ah), "pass": ah == 0, "provisional": False,
+                 "detail": "no self-contact measurement" if ah is None else f"ladder + handover segments with arm self-contact: {ah}"})
+    # COMPLETENESS: a failed check = an INCOMPLETE record (the instrument, not the policy): meta.score.complete False + the reasons
+    ac = ab_check(ab) or {"match": False, "why": "no Test 7 record"}
+    sk = D["stops_check"]
+    checks = {"ladder": e4_ladder_check(L, tops), "ab_table": dict(ac, ok=bool(ac.get("match")), why=ac.get("why") or (None if ac.get("match") else "Test 7 ran another table")),
+              "stops": dict(sk, why=None if sk["ok"] else f"{sk['read']} of {sk['expected']} stops read; absent without a fall: {', '.join(sk['missing']) or '-'}"),
+              "plant_offsets": e4_plant_check(ladders, plant), "rows": {"ok": not missing, "missing": missing, "why": f"not measured: {', '.join(missing)}" if missing else None}}
+    incomplete = [f"{k}: {c.get('why')}" for k, c in checks.items() if not c.get("ok")]
+    falls = sc["falls"] + ([["ab", f"{f.get('seg')}: {f.get('why')}"] for f in (ab or {}).get("falls") or []] if ab else []) + [["ab", f"hard: {n}: {w}"] for n, w in ab_hard]
+    walks = {"min_cmd": E3_WALK_MIN_CMD, "gain": WALK_GAIN, "share": WALK_SHARE}
+    rules = {"e_floor": E_FLOOR_V4, "expected_pushes": EXPECTED_PUSHES_V4, "walks": walks, "track_floor": dict(TRACK_FLOOR, **(track_floor or {})),
+             "tilt_floor_deg": TILT_FLOOR_DEG if tilt_floor_deg is None else float(tilt_floor_deg), "stand_quiet_lifts": STAND_QUIET_LIFTS,
+             "stop_window_s": E4_STOP_W, "nominal_stance": [E4_NOMINAL_SEP, E4_NOMINAL_STAG], "drift_segs": list(E4_DRIFT_SEGS), "fall_values": E4_FALL}
+    return {"version": E4_SCORE_VERSION, "exam": 4, "rev": 3, "calib": cver, "score": round(sum(parts.values()), 1), "parts": parts, "weights": E4_QUALITIES,
+            "tests": tests, "falls": falls, "metrics": M, "cal": {k: list(v) for k, v in C.items()},
+            "constraints": cons, "feasible": all(c["pass"] for c in cons), "complete": not incomplete, "checks": checks, "incomplete": incomplete,
+            "v3": {"hard": sc["v3"]["hard"], "thresholds": sc["v3"]["thresholds"], "z_stand": inf.get("z_stand"), "details": inf.get("details"), "ab_hard": ab_hard},
+            "e4": {"rev": E4_REV, "base_scale": E4_BASE_SCALE, "new_points": E4_NEW_POINTS, "qualities": E4_QUALITIES,
+                   "items": [list(i) for i in E4_ITEMS], "move": {k: list(v) for k, v in E4_MOVE.items()}, "drop": list(E4_DROP), "missing": missing,
+                   "world": (plant or {}).get("name") if plant else "stock", "ladder_tops": {ax: list(t) for ax, t in tops.items()}, "rules": rules, "detail": D}}
+
+
+def rescore_e4(rec):
+    """a stored Exam #4 record (exam_record.py's JSON) -> score_e4 of its raw blocks with THIS file's table (the anchor, a table change)"""
+    m = rec.get("meta") or {}
+    if m.get("exam_version") != 4:
+        raise ValueError(f"not an Exam #4 record (meta.exam_version {m.get('exam_version')!r})")
+    return score_e4(rec.get("handover") or [], rec.get("ladders"), rec.get("pushes"), rec.get("homing") or [], ab=rec.get("ab"),
+                    n_homing=int(m.get("n") or 10), plant=m.get("plant"))
+
+
+if __name__ == "__main__":   # python3 tools/exam_score.py rescore-e4 <record.json> [--out <path>]: meta.score <- score_e4 (default: in place)
+    import sys as _sys
+    if len(_sys.argv) >= 3 and _sys.argv[1] == "rescore-e4":
+        _src = _sys.argv[2]
+        _dst = _sys.argv[_sys.argv.index("--out") + 1] if "--out" in _sys.argv else _src
+        _rec = json.load(open(_src))
+        _old = (_rec["meta"].get("score") or {}).get("score")
+        _rec["meta"]["score"] = rescore_e4(_rec)
+        json.dump(_rec, open(_dst, "w"), separators=(",", ":"))
+        _sc = _rec["meta"]["score"]
+        print(f"{_dst}: score {_old} -> {_sc['score']} (version {_sc['version']}, e4 rev {_sc['e4']['rev']}), "
+              + ("complete" if _sc["complete"] else "INCOMPLETE: " + " | ".join(_sc["incomplete"])))
+    else:
+        print("usage: exam_score.py rescore-e4 <record.json> [--out <path>]"); _sys.exit(2)

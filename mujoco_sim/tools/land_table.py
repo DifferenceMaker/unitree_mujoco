@@ -23,18 +23,26 @@ def load(p):
 if glob.glob(f"{a.exam_dir}/ladders_*.jsonl"):   # EXAM #2 (2026-10-30): the score by quality (exam_score.score_v2)
     names = sorted(os.path.basename(p)[len("ladders_"):-len(".jsonl")] for p in glob.glob(f"{a.exam_dir}/ladders_*.jsonl"))
     R = {}
+    def meta_of(nm):
+        try: return json.load(open(f"{a.exam_dir}/exam_{nm}.json")).get("meta") or {}
+        except (OSError, ValueError, AttributeError): return {}
     def tops_of(nm):   # Exam #3 rev 3 (2026-11-14): the rev-3 ladder (vx to 0.80, wz +-0.60) -> the tracking rows over ITS rung counts; else None (as before)
-        try: m = json.load(open(f"{a.exam_dir}/exam_{nm}.json")).get("meta") or {}
-        except (OSError, ValueError, AttributeError): m = {}
-        return es.ladder_tops(3) if int(m.get("exam_version") or 0) == 3 and int(m.get("exam_rev") or 1) >= 3 else None
+        m = meta_of(nm)
+        return es.ladder_tops(3) if int(m.get("exam_version") or 0) in (3, 4) and int(m.get("exam_rev") or 1) >= 3 else None
+    # EXAM #4 (2026-11-30): the records carry score_e4 (eight qualities incl. "between"; Test 7 and the plant world cannot be re-scored from
+    # the jsonl alone) -> the table reads each record's meta.score; any other run re-scores the jsonl with score_v2 as before
+    E4 = bool(names) and all((meta_of(nm).get("score") or {}).get("exam") == 4 for nm in names)
     for nm in names:
+        if E4:
+            R[nm] = meta_of(nm)["score"]; continue
         L = load(f"{a.exam_dir}/ladders_{nm}.jsonl"); Pu = load(f"{a.exam_dir}/pushes_{nm}.jsonl")
         R[nm] = es.score_v2(load(f"{a.exam_dir}/handover_{nm}.jsonl"), L[-1] if L else None, Pu[-1] if Pu else None, load(f"{a.exam_dir}/homing_{nm}.jsonl"), tops=tops_of(nm))
     new = {k: v for k, v in R.items() if k.startswith(a.new)}; old = {k: v for k, v in R.items() if k.startswith(a.old)}
-    Q = list(es.QUALITIES); out = []; P = out.append
+    WQ = es.E4_QUALITIES if E4 else es.QUALITIES
+    Q = list(WQ); out = []; P = out.append
     mk = lambda r, k: next((m for m in r["metrics"] if m["key"] == k), {})
-    P(f"## Exam #2 table — {a.new} ({len(new)} rows), same rig and run as {a.old} ({len(old)} rows) · {os.path.basename(a.exam_dir)}"); P("")
-    P("| # | policy | score | " + " | ".join(f"{q} /{es.QUALITIES[q]}" for q in Q) + " | falls | track vx / vy / wz | pushes | homing |")
+    P(f"## Exam #{4 if E4 else 2} table — {a.new} ({len(new)} rows), same rig and run as {a.old} ({len(old)} rows) · {os.path.basename(a.exam_dir)}"); P("")
+    P("| # | policy | score | " + " | ".join(f"{q} /{WQ[q]:g}" for q in Q) + " | falls | track vx / vy / wz | pushes | homing |")
     P("|" + "---|" * (len(Q) + 7))
     for i, (nm, r) in enumerate(sorted(new.items(), key=lambda kv: -kv[1]["score"]), 1):
         P(f"| {i} | {nm} | **{r['score']:.1f}** | " + " | ".join(str(r["parts"][q]) for q in Q) + f" | {len(r['falls'])} | "

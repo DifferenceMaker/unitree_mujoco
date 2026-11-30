@@ -4,7 +4,7 @@
  Rev 3, 2026-11-14: the same with the rev-3 ladder -- vx to 0.80, wz +-0.60 -- and its rung counts in the text.)
 
 Reads per policy homing_<name>.jsonl (Test 2 records) and stairs_<name>.jsonl (Test 1 record) from tools/exam.sh, prints the table,
-writes <exam dir>/EXAM.md and appends the same block to mujoco_sim/results/EXAM.md.
+writes <exam dir>/EXAM.md and appends the same block to mujoco_sim/results/EXAM.md (EXAM_RESULTS_MD=0: not appended, 2026-11-30).
 
 Score (0-100, transparent, every term bounded):
   tracking  40  mean over the staircase's 12 command segments of min(gain, 1)  (gain = sim-truth achieved / commanded; over-tracking
@@ -43,6 +43,16 @@ _spec = importlib.util.spec_from_file_location("exam_score", os.path.join(os.pat
 exam_score = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(exam_score)
 SEGS = exam_score.SEGS
 
+
+def append_results(block, head=False):
+    """the block -> mujoco_sim/results/EXAM.md (newest last); EXAM_RESULTS_MD=0 (2026-11-30, validation runs) = the exam dir's EXAM.md only"""
+    if os.environ.get("EXAM_RESULTS_MD", "1") == "0":
+        print(f"-> {EX}/EXAM.md (EXAM_RESULTS_MD=0: results/EXAM.md untouched)"); return
+    with open(f"{SIM}/results/EXAM.md", "a") as fh:
+        if head and fh.tell() == 0: fh.write("# Standardized walk exam (tools/exam.sh) -- one block per run, newest last\n\n")
+        fh.write(block + "\n")
+    print(f"-> {EX}/EXAM.md and {SIM}/results/EXAM.md")
+
 if a.exam == "4":   # EXAM #4 (2026-11-30, EXAM2_SPEC section 18): the records exam_record.py wrote carry score_e4 -- read them, rank, done
     R4 = []
     for p in sorted(glob.glob(f"{EX}/exam_*.json")):
@@ -55,31 +65,28 @@ if a.exam == "4":   # EXAM #4 (2026-11-30, EXAM2_SPEC section 18): the records e
         R4.append((m.get("walk") or os.path.basename(p)[5:-5], sc, m))
     R4.sort(key=lambda x: -(x[1].get("score") or 0.0))
     QS = list(exam_score.E4_QUALITIES)
-    K7 = ("stop_steps_median", "stop_steps_max", "stop_stance_err_cm", "next_cmd_dev_cm", "next_cmd_roll_deg", "vy_roll_deg", "walk_drift_mm_s",
-          "margin_walk_vy", "margin_stand_drift_cm", "arm_hits_walk", "arm_hits")
+    NEW = [it[2] for it in exam_score.E4_ITEMS]   # the new rows, in the table's order
     fv = lambda v: "—" if v is None else (f"{v:g}" if isinstance(v, (int, float)) else str(v))
-    lines = ["| # | policy | **score** | " + " / ".join(QS) + " | Exam #3 | feasible (failing) | " + " | ".join(K7) + " | missing |",
-             "|" + "---|" * (7 + len(K7))]
+    lines = ["| # | policy | **score** | " + " / ".join(f"{q} {exam_score.E4_QUALITIES[q]:g}" for q in QS) + " | complete | feasible (failing) | drift side | "
+             + " | ".join(NEW) + " |", "|" + "---|" * (7 + len(NEW))]
     for i, (nm, sc, m) in enumerate(R4, 1):
         bad = [c["name"] for c in sc.get("constraints") or [] if not c.get("pass")]
-        s7 = sc.get("s7") or {}
+        mv = {x["key"]: x.get("value") for x in sc.get("metrics") or []}
+        dr = ((sc.get("e4") or {}).get("detail") or {}).get("drift") or {}
         lines.append(f"| {i} | {nm} | **{sc.get('score')}** | " + " / ".join(fv((sc.get('parts') or {}).get(q)) for q in QS)
-                     + f" | {fv((sc.get('e4') or {}).get('score_e3'))} | {'yes' if sc.get('feasible') else 'no'} ({', '.join(bad) or '-'}) | "
-                     + " | ".join(fv(s7.get(k)) for k in K7) + f" | {', '.join((sc.get('e4') or {}).get('missing') or []) or '-'} |")
+                     + f" | {'yes' if sc.get('complete') else '!! NO: ' + '; '.join(sc.get('incomplete') or [])} | {'yes' if sc.get('feasible') else 'no'} ({', '.join(bad) or '-'}) | "
+                     + f"{fv(dr.get('vy_signed_mm_s'))} | " + " | ".join(fv(mv.get(k)) for k in NEW) + " |")
     w0 = (R4[0][2] if R4 else {})
     world = (w0.get("plant") or {}).get("name") or "stock"
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     head = (f"## EXAM #4 {a.tag} — {stamp} — {len(R4)} policies, world {world}, tau cap {w0.get('tau_cap_frac')}, seed {a.seed}, homing n {a.n}, "
-            f"balance {a.balance}, {a.parallel} instances, wall {a.wall // 60} min {a.wall % 60} s\n\nEXAM #4 (tools/exam_score.py score_e4, "
-            f"results/EXAM2_SPEC.md section 18; the points table is a PROPOSAL, OPEN): {exam_score.E4_CORE:g} x the Exam #3 rev 3 score (core) + "
-            f"stopping / sideways / sim2real / margin / body / rungs items; the s7 numbers as in meta.score.s7. Records: {EX}\n")
+            f"balance {a.balance}, {a.parallel} instances, wall {a.wall // 60} min {a.wall % 60} s\n\nEXAM #4 (tools/exam_score.py score_e4, version "
+            f"{exam_score.E4_SCORE_VERSION}, results/EXAM2_SPEC.md section 18): Tests 0-5 of Exam #3 rev 3 (every row x {exam_score.E4_BASE_SCALE:g}) + Test 7 + "
+            f"the new rows ({exam_score.E4_NEW_POINTS:g} points); Test 6 not run; drift side = the signed straight-walk v_y (mm/s, + = left). Records: {EX}\n")
     block = head + "\n" + "\n".join(lines) + "\n"
     print(block)
     open(f"{EX}/EXAM.md", "w").write(block)
-    with open(f"{SIM}/results/EXAM.md", "a") as fh:
-        if fh.tell() == 0: fh.write("# Standardized walk exam (tools/exam.sh) -- one block per run, newest last\n\n")
-        fh.write(block + "\n")
-    print(f"-> {EX}/EXAM.md and {SIM}/results/EXAM.md")
+    append_results(block, head=True)
     sys.exit(0)
 E3 = a.exam == "3"   # EXAM #3 (2026-11-13) = Exam #2's tests + Test 6 (encoder offsets), scored by exam_score.score_e3
 if a.exam in ("2", "3"):   # EXAM #2 (2026-10-30): score by quality (exam_score.score_v2), one row per policy
@@ -244,9 +251,7 @@ if a.exam in ("2", "3"):   # EXAM #2 (2026-10-30): score by quality (exam_score.
                       "| bias: walk pitch · vx · stand drift fwd | stand lifts P6 / P7 |\n|" + "---|" * 7 + "\n" + "\n".join(il) + "\n")
     print(block)
     open(f"{EX}/EXAM.md", "w").write(block)
-    with open(f"{SIM}/results/EXAM.md", "a") as fh:
-        fh.write(block + "\n")
-    print(f"-> {EX}/EXAM.md and {SIM}/results/EXAM.md")
+    append_results(block)
     sys.exit(0)
 
 rows = []
@@ -279,7 +284,4 @@ block = head + "\n" + "\n".join(lines) + "\n"
 print(block)
 open(f"{EX}/EXAM.md", "w").write(block)
 os.makedirs(f"{SIM}/results", exist_ok=True)
-with open(f"{SIM}/results/EXAM.md", "a") as fh:
-    if fh.tell() == 0: fh.write("# Standardized walk exam (tools/exam.sh) -- one block per run, newest last\n\n")
-    fh.write(block + "\n")
-print(f"-> {EX}/EXAM.md and {SIM}/results/EXAM.md")
+append_results(block, head=True)

@@ -1,0 +1,3 @@
+# Exam #4 default world (tools/exam.sh --exam 4 without --plant): a fit file under mujoco_sim, or "stock". Decision 2026-11-30: n3best
+# (on the three 2026-11-30 robot runs: closed-loop J 2.911 vs H 3.064 vs stock 4.417).
+results/plant_fit_cl_n3best.json
