@@ -9,8 +9,11 @@ back KINEMATICALLY -- no physics -- with t = 0 at the bag's own POLICY SWITCH).
 Frame (default 1920x1080):
   top     one panel per input: the H1-2 rendered KINEMATICALLY (MuJoCo offscreen, contacts / gravity off), the camera tracking the
           pelvis from behind and a little to the right (--az-off) along the smoothed heading; a white plumb line and the pelvis
-          z-axis (the panel colour; black on the robot) drawn from the pelvis (their angle = the true lean, unmagnified), and a roll
-          gauge with a x10 needle: the panel's 1 s mean vs the robot's (bag: its 1 s mean; no bag: its last 1 Hz LEAN sample).
+          z-axis (the panel colour; black on the robot) drawn from the pelvis (their angle = the true lean, unmagnified)
+  read-out  (--readout below, the default) one row UNDER the panels, a compact read-out under each panel: roll and pitch of that
+          panel vs the robot's (1 s means; the robot's from the bag, else its last 1 Hz LEAN sample) and a small roll dial (needle
+          x10). Nothing lies over a panel's picture but its label bar (and a "robot out of view" marker). --readout inside: the
+          older roll gauge + pitch box in the picture
           The ROBOT panel: joints as recorded (table-C encoder-corrected by the Bridge), IMU attitude, height from forward kinematics
           (the lowest sole point on the floor), position from leg odometry ("position estimated") or held ("shown in place",
           --robot-pos inplace): /dog_odom is all zero in these bags
@@ -29,12 +32,14 @@ balance stand (the robot: the median of its tab log's LEAN lines before the swit
   ... --t0 85 --t1 115                   a fixed window;  --stills 90,100  PNG frames at these replay times instead of a video
 A third panel ("sim, pre-bag fit=logs/replay/<dir>") is one more label=dir argument.
 
-THE SAME VIEWPOINT AS THE FOOTAGE (2026-11-30, operator: "make it so the camera angles of real and sim are the same"):
+THE SAME VIEWPOINT AS THE FOOTAGE (2026-11-30: "make it so the camera angles of real and sim are the same"):
   --cam-json <camera.json> (tools/footage_camera.py: the webcam fitted to the floor tape, the scale from the robot's height, the robot's
   start pose) puts each rendered panel's camera where the real camera stood RELATIVE TO THE ROBOT at --t0: the panel's own robot pose
   at t0 (pelvis xy, heading) is the origin, the camera's eye / axes / roll / vertical fov are the footage's. The sim is rendered at the
   footage's full aspect and cropped with the SAME window as the footage panel (--crop-x), so both show the same piece of the picture.
-  The octagon tape is drawn on the sim floor where the camera fit put it relative to the robot.
+  The octagon tape is drawn on the sim floor where the camera fit put it relative to the robot. In this view the sim picture carries
+  no lean lines (like the camera panel); the lean is in the read-out row and the strips. With the run's bag (--chart-bag <bag dir>)
+  the robot's black trace is the bag's IMU at full rate (the tab log's 1 Hz samples only where the bag does not reach).
 """
 import argparse
 import math
@@ -284,7 +289,9 @@ def pick_window(reps, span, robot=None, segs=None, min_moving=0.3, step=0.5):
 
 def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, robot_base=None, robot_note="", overlays=None, marks=None,
                footage=False):
-    """the chart band as two RGB images (full, future-faded) + pixel maps: x(t), y_roll(v), y_pitch(v), the axes' pixel boxes"""
+    """the chart band as two RGB images (full, future-faded) + pixel maps: x(t), y_roll(v), y_pitch(v), the axes' pixel boxes.
+    With a bag series (robot) the robot's trace is the bag's IMU at full rate; where the bag stops before t1, the tab log's 1 Hz LEAN
+    samples continue it (dots)"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -296,13 +303,30 @@ def make_chart(reps, labels, t0, t1, W, Hc, dpi=100, robot=None, blocks=None, ro
         return [L / W, 1 - (y_top_px + h_px) / Hc, (W - L - Rm) / W, h_px / Hc]
     axr = fig.add_axes(rect(top_leg + top_ph, ah))
     axp = fig.add_axes(rect(top_leg + top_ph + ah + gap, ah), sharex=axr)
-    h, l = rf.draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=True, robot=robot, blocks=blocks, overlays=overlays, marks=marks)
+    hz = float(1.0 / np.median(np.diff(robot["t"]))) if robot is not None else 0.0
+    rlab = f"robot (measured: bag IMU, thin = {hz:.0f} Hz, bold = 1 s mean)"
+    h, l = rf.draw_lean(axr, axp, reps, labels, t0, t1, fs=11, raw=True, robot=robot, blocks=blocks, overlays=overlays, marks=marks,
+                        robot_label=rlab)
+    bag_end = float(robot["t"][-1]) if robot is not None else None
+    tail = robot is not None and reps and bag_end < t1 - 0.5
+    if tail:                                     # the bag stopped before the run's end: the tab log's 1 Hz samples after it
+        r = reps[0]
+        m = (r["rob_t"] > bag_end) & (r["rob_t"] <= t1 + 1)
+        for ax, key in ((axr, "roll"), (axp, "pitch")):
+            lo, hi = ax.get_ylim()
+            ax.plot(r["rob_t"][m], np.clip(r["rob_" + key][m], lo, hi), ls="none", marker="o", ms=3.6, mfc=rf.ROBOT, mec=rf.SURFACE,
+                    mew=0.6, zorder=5)
     plt.setp(axr.get_xticklabels(), visible=False)
     order = [len(h) - 1] + list(range(len(h) - 1))
     l = [l[i] + ("  (1 s mean; faint = 10 Hz)" if 0 <= i < len(reps) else "") for i in order]
     fig.legend([h[i] for i in order], l, loc="upper left", bbox_to_anchor=(L / W, 1.0), ncol=len(h), frameon=False, fontsize=11,
                handlelength=2.0, columnspacing=2.2, markerscale=1.6, borderaxespad=0.2)
-    if robot is not None:
+    if robot is not None and footage:
+        cap = (f"Robot (black): the bag's IMU at full rate, minus its balance stand (roll {robot_base[0]:+.2f} / pitch "
+               f"{robot_base[1]:+.2f} deg, tab LEAN median); each sim minus its own."
+               + (f"  Bag to {bag_end:.1f} s, then tab 1 Hz (dots)." if tail else "")
+               + "  Sim panels: the footage's camera, fitted to the floor tape.")
+    elif robot is not None:
         cap = (f"Robot: bag IMU (LEAN formula) minus its balance stand roll {robot_base[0]:+.2f} / pitch {robot_base[1]:+.2f} deg (tab LEAN "
                f"median, as replay_gap.py); sims minus their own.  {robot_note}")
     elif footage:
@@ -365,8 +389,11 @@ def main():
                                                                  "when the P0 panel is left out)")
     ap.add_argument("--stills", default="", help="comma list of replay times: PNG frames next to --out, no video")
     ap.add_argument("--max-frames", type=int, default=0, help="debug: stop after this many frames")
-    ap.add_argument("--chart-bag", default="", help="the run's robot bag for the strips and the roll gauges only (the robot's full-rate "
-                                                    "lean, black), WITHOUT a bag panel: e.g. camera footage | sim | sim")
+    ap.add_argument("--chart-bag", default="", help="the run's robot bag for the strips and the roll read-outs only (the robot's "
+                                                    "full-rate lean, black), WITHOUT a bag panel: e.g. camera footage | sim | sim")
+    ap.add_argument("--readout", default="below", choices=("below", "inside"),
+                    help="below (default): each panel's roll / pitch read-out in a row UNDER its panel, nothing over the picture but the "
+                         "label bar; inside: the older roll gauge + pitch box drawn in the picture")
     a = ap.parse_args()
 
     import mujoco
@@ -395,7 +422,8 @@ def main():
               f"{R['own_base'][0]:+.3f} / {R['own_base'][1]:+.3f})")
         lc = al["lean_check"]
         if lc:
-            print(f"[bag] roll vs the tab's {lc['n']} LEAN lines: |err| max {lc['roll_absmax_at0']:.3f} rms {lc['roll_rms_at0']:.3f} deg")
+            print(f"[bag] vs the tab's {lc['n']} LEAN lines at lag 0: roll |err| max {lc['roll_absmax_at0']:.3f} rms {lc['roll_rms_at0']:.3f} "
+                  f"deg, pitch |err| max {lc['pitch_absmax_at0']:.3f} deg; bag t {R['rob_t'][0]:+.1f} .. {R['rob_t'][-1]:+.1f} s")
     plan = reps[0]["plan"] if reps else R["plan"]
     segs = plan["segments"]
     blocks = ra.blocks_of(segs)
@@ -453,7 +481,8 @@ def main():
     N = len(panels)
     PH = int(round(H * a.panel_frac)) // 2 * 2
     HB = 46                                    # the command band
-    Hc = H - PH - HB
+    HR = 58 if a.readout == "below" else 0     # the read-out row under the panels
+    Hc = H - PH - HR - HB
     PW = W // N
     for p in panels:
         if p["kind"] == "video":
@@ -506,7 +535,7 @@ def main():
                   f"heading {math.degrees(p['tape_pose'][2]):+.1f} deg), fovy {fc.fovy:.1f}, sim render {fc.Wr}x{PH} cropped at x {crop_x * fc.s:.0f}")
     pos_note = ("position estimated (leg odometry)" if a.robot_pos == "legodo" else "shown in place") if R else ""
     robot_note = (f"Robot position: {'leg odometry' if a.robot_pos == 'legodo' else 'held in place'} (/dog_odom is all zero)."
-                  if R else "")
+                  if R and "bag" in kinds else "")
     if any(p["kind"] == "ol" for p in panels):
         robot_note = "Open loop: minus the robot's baseline; ticks / lines = re-syncs."
     base = R["base"] if R else (0.0, 0.0)
@@ -536,11 +565,11 @@ def main():
         return float(np.interp(t, r["sim_t"], r["sim_" + key + "1"]))
 
     def rob_at(t):
-        """the robot's comparable value: with a bag its 1 s trailing mean at t, without its last 1 Hz LEAN sample"""
-        if robot is not None:
-            if t < robot["t"][0] or t > robot["t"][-1]:
-                return None, None
+        """the robot's comparable value: with a bag its 1 s trailing mean at t, without (or outside the bag) its last 1 Hz LEAN sample"""
+        if robot is not None and robot["t"][0] <= t <= robot["t"][-1]:
             return float(np.interp(t, robot["t"], robot["roll1"])), float(np.interp(t, robot["t"], robot["pitch1"]))
+        if rob1 is None:
+            return None, None
         i = int(np.searchsorted(rob1["rob_t"], t, side="right")) - 1
         return (None, None) if i < 0 else (float(rob1["rob_roll"][i]), float(rob1["rob_pitch"][i]))
 
@@ -615,13 +644,17 @@ def main():
         p0 = q[0:3]; zb = quat_R(q[3:7])[:, 2]
         Lz = 1.05
         a0, a1, a2 = C.px(p0), C.px(p0 + Lz * zb), C.px(p0 + np.array([0.0, 0.0, Lz]))
-        if P["kind"] == "bag":
+        clean = "footcam" in P            # the footage's view: nothing over the robot (no lean lines), like the camera panel
+        if clean:
+            pass
+        elif P["kind"] == "bag":
             dr.line([a0, a1], fill=(255, 255, 255, 210), width=7)          # the pelvis z-axis: black with a white rim
             dr.line([a0, a1], fill=ink + (255,), width=4)
         else:
             dr.line([a0, a1], fill=P["rgb"] + (255,), width=4)             # the pelvis z-axis
-        dr.line([a0, a2], fill=(255, 255, 255, 235), width=2)             # the plumb line
-        dr.ellipse([a0[0] - 4, a0[1] - 4, a0[0] + 4, a0[1] + 4], fill=(255, 255, 255, 255))
+        if not clean:
+            dr.line([a0, a2], fill=(255, 255, 255, 235), width=2)         # the plumb line
+            dr.ellipse([a0[0] - 4, a0[1] - 4, a0[0] + 4, a0[1] + 4], fill=(255, 255, 255, 255))
         if not (0 <= a0[0] <= PW and 0 <= a0[1] <= PH):                 # the robot walked out of this (fixed) camera's picture
             side = "left" if a0[0] < 0 else "right" if a0[0] > PW else "below"
             msg = {"left": "‹ robot out of view", "right": "robot out of view ›", "below": "robot out of view (in front)"}[side]
@@ -664,7 +697,8 @@ def main():
         if not sub and 44 + dr.textlength(lab, font=fl) + 24 + tw < PW - 12:
             dr.text((PW - 12 - tw, 18), tag, font=f_small, fill=(200, 205, 212, 255))
         y = 58
-        for line in note + ([] if narrow else ["white = vertical, " + ("black" if P["kind"] == "bag" else "colour") + " = pelvis axis"]):
+        for line in ([] if clean else note + ([] if narrow else ["white = vertical, " + ("black" if P["kind"] == "bag" else "colour") +
+                                                                   " = pelvis axis"])):
             dr.text((PW - 12 - dr.textlength(line, font=f_g), y), line, font=f_g, fill=(220, 224, 230, 255))
             y += 20
         rr_, rp_ = rob_at(t)
@@ -690,10 +724,11 @@ def main():
             npi = float(np.interp(t, robot["t"], robot["pitch"])) if robot is not None else None
             rows = [("sim OL", o_r, P["rgb"], 6), ("robot", nr, ink, 3)]
             ps = f"pitch now  sim OL {o_p:+.2f}°" + ("" if npi is None else f"  robot {npi:+.2f}°")
-            gauge(dr, 14, PH - 138, rows, what="now")
-            tw = dr.textlength(ps, font=f_g)
-            dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
-            dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
+            if a.readout == "inside":
+                gauge(dr, 14, PH - 138, rows, what="now")
+                tw = dr.textlength(ps, font=f_g)
+                dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
+                dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
             return np.asarray(Image.alpha_composite(img, ov).convert("RGB"))
         if P["kind"] == "bag":
             rows = [("robot", rr_, ink, 6)]
@@ -704,16 +739,68 @@ def main():
             v_r = val_at(P["rep"], "roll", t); v_p = val_at(P["rep"], "pitch", t)
             rows = [("sim", v_r, P["rgb"], 6), ("robot", rr_, ink, 3)]
             ps = f"pitch  sim {v_p:+.2f}°" + ("" if rp_ is None else f"   robot {rp_:+.2f}°")
-        tw = dr.textlength(ps, font=f_g)
-        if "footcam" in P:          # the footage's view: the robot walks in the lower left / middle -> gauge right, translucent
-            gauge(dr, PW - 14 - 318, PH - 138, rows, alpha=185)
-            dr.rounded_rectangle([12, PH - 44, 26 + tw, PH - 14], radius=8, fill=(252, 252, 251, 200))
-            dr.text((19, PH - 40), ps, font=f_g, fill=ink + (255,))
-        else:
-            gauge(dr, 14, PH - 138, rows)
-            dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
-            dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
+        if a.readout == "inside":   # the older layout: the gauge and the pitch box in the picture (below: readout_row)
+            tw = dr.textlength(ps, font=f_g)
+            if "footcam" in P:
+                gauge(dr, PW - 14 - 318, PH - 138, rows, alpha=185)
+                dr.rounded_rectangle([12, PH - 44, 26 + tw, PH - 14], radius=8, fill=(252, 252, 251, 200))
+                dr.text((19, PH - 40), ps, font=f_g, fill=ink + (255,))
+            else:
+                gauge(dr, 14, PH - 138, rows)
+                dr.rounded_rectangle([PW - 26 - tw, PH - 44, PW - 12, PH - 14], radius=8, fill=(252, 252, 251, 225))
+                dr.text((PW - 19 - tw, PH - 40), ps, font=f_g, fill=ink + (255,))
         return np.asarray(Image.alpha_composite(img, ov).convert("RGB"))
+
+    def readout_row(t):
+        """--readout below: one compact read-out UNDER each panel, so nothing but the label bar lies over the picture. Two lines,
+        roll and pitch (deg, relative to each side's balance stand): this panel's value and the robot's (1 s means; the robot's from
+        the bag, outside the bag its last 1 Hz tab sample), and a small dial with the roll needles x10 (0 = up, + = clockwise)"""
+        im = Image.new("RGBA", (W, HR), surf + (255,))
+        dr = ImageDraw.Draw(im)
+        rr_, rp_ = rob_at(t)
+        for i, P in enumerate(panels):
+            x0 = i * PW
+            if i:
+                dr.line([x0, 6, x0, HR - 7], fill=hex_rgb(rf.GRID), width=2)
+            if P["kind"] == "sim":
+                rows = [("sim", val_at(P["rep"], "roll", t), val_at(P["rep"], "pitch", t), P["rgb"], 5), ("robot", rr_, rp_, ink, 3)]
+            elif P["kind"] == "ol":
+                T = P["state"][0]
+                nr = float(np.interp(t, robot["t"], robot["roll"])) if robot is not None else None
+                npi = float(np.interp(t, robot["t"], robot["pitch"])) if robot is not None else None
+                rows = [("sim OL", float(np.interp(t, T, P["ol_roll"])), float(np.interp(t, T, P["ol_pitch"])), P["rgb"], 5),
+                        ("robot", nr, npi, ink, 3)]
+            else:
+                rows = [("robot", rr_, rp_, ink, 4)]
+            for k, (key, j) in enumerate((("roll", 1), ("pitch", 2))):
+                y = 5 + 25 * k
+                x = x0 + 14
+                dr.text((x, y), key, font=f_gb, fill=ink + (255,))
+                x += 62
+                for row in rows:
+                    v = row[j]
+                    dr.rectangle([x, y + 9, x + 14, y + 15], fill=row[3] + (255,))
+                    txt = f"{row[0]} " + ("—" if v is None else f"{v:+.2f}°")
+                    dr.text((x + 20, y), txt, font=f_gm, fill=ink + (255,))
+                    x += 20 + dr.textlength(txt, font=f_gm) + 22
+            cx, cy, Rd = x0 + PW - 64, HR - 7, 44                         # the dial: roll x10, ticks every 1 deg to +-3
+            for k in range(-3, 4):
+                an = math.radians(10 * k)
+                r0 = Rd - (10 if k % 2 == 0 else 6)
+                dr.line([cx + r0 * math.sin(an), cy - r0 * math.cos(an), cx + Rd * math.sin(an), cy - Rd * math.cos(an)],
+                        fill=ink2 + (255,), width=2)
+            for k, row in enumerate(rows):
+                if row[1] is None:
+                    continue
+                an = math.radians(10 * max(-4.0, min(4.0, row[1])))
+                ln = Rd - 3 - 9 * k
+                dr.line([cx, cy, cx + ln * math.sin(an), cy - ln * math.cos(an)], fill=row[3] + (255,), width=row[4])
+            dr.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=ink + (255,))
+            cap = ["1 s means" if robot is not None or P["kind"] == "sim" else "", "roll x10"]
+            for k, line in enumerate(cap):
+                dr.text((cx - Rd - 14 - dr.textlength(line, font=f_g), 8 + 20 * k), line, font=f_g, fill=ink2 + (255,))
+        dr.line([0, HR - 1, W, HR - 1], fill=hex_rgb(rf.GRID), width=1)
+        return np.asarray(im.convert("RGB"))
 
     def band(t):
         im = Image.new("RGB", (W, HB), surf)
@@ -760,8 +847,10 @@ def main():
             out[:PH, i * PW:(i + 1) * PW] = panel(i, t)
             if i:
                 out[:PH, i * PW - 2:i * PW + 2] = 12
-        out[PH:PH + HB] = band(t)
-        out[PH + HB:] = chart_at(t)
+        if HR:
+            out[PH:PH + HR] = readout_row(t)
+        out[PH + HR:PH + HR + HB] = band(t)
+        out[PH + HR + HB:] = chart_at(t)
         return out
 
     if a.stills:
