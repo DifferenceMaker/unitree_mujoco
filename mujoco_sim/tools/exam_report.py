@@ -43,6 +43,44 @@ _spec = importlib.util.spec_from_file_location("exam_score", os.path.join(os.pat
 exam_score = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(exam_score)
 SEGS = exam_score.SEGS
 
+if a.exam == "4":   # EXAM #4 (2026-11-30, EXAM2_SPEC section 18): the records exam_record.py wrote carry score_e4 -- read them, rank, done
+    R4 = []
+    for p in sorted(glob.glob(f"{EX}/exam_*.json")):
+        try:
+            rec = json.load(open(p)); m = rec.get("meta") or {}; sc = m.get("score") or {}
+        except (OSError, ValueError):
+            continue
+        if sc.get("exam") != 4:
+            continue
+        R4.append((m.get("walk") or os.path.basename(p)[5:-5], sc, m))
+    R4.sort(key=lambda x: -(x[1].get("score") or 0.0))
+    QS = list(exam_score.E4_QUALITIES)
+    K7 = ("stop_steps_median", "stop_steps_max", "stop_stance_err_cm", "next_cmd_dev_cm", "next_cmd_roll_deg", "vy_roll_deg", "walk_drift_mm_s",
+          "margin_walk_vy", "margin_stand_drift_cm", "arm_hits_walk", "arm_hits")
+    fv = lambda v: "—" if v is None else (f"{v:g}" if isinstance(v, (int, float)) else str(v))
+    lines = ["| # | policy | **score** | " + " / ".join(QS) + " | Exam #3 | feasible (failing) | " + " | ".join(K7) + " | missing |",
+             "|" + "---|" * (7 + len(K7))]
+    for i, (nm, sc, m) in enumerate(R4, 1):
+        bad = [c["name"] for c in sc.get("constraints") or [] if not c.get("pass")]
+        s7 = sc.get("s7") or {}
+        lines.append(f"| {i} | {nm} | **{sc.get('score')}** | " + " / ".join(fv((sc.get('parts') or {}).get(q)) for q in QS)
+                     + f" | {fv((sc.get('e4') or {}).get('score_e3'))} | {'yes' if sc.get('feasible') else 'no'} ({', '.join(bad) or '-'}) | "
+                     + " | ".join(fv(s7.get(k)) for k in K7) + f" | {', '.join((sc.get('e4') or {}).get('missing') or []) or '-'} |")
+    w0 = (R4[0][2] if R4 else {})
+    world = (w0.get("plant") or {}).get("name") or "stock"
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    head = (f"## EXAM #4 {a.tag} — {stamp} — {len(R4)} policies, world {world}, tau cap {w0.get('tau_cap_frac')}, seed {a.seed}, homing n {a.n}, "
+            f"balance {a.balance}, {a.parallel} instances, wall {a.wall // 60} min {a.wall % 60} s\n\nEXAM #4 (tools/exam_score.py score_e4, "
+            f"results/EXAM2_SPEC.md section 18; the points table is a PROPOSAL, OPEN): {exam_score.E4_CORE:g} x the Exam #3 rev 3 score (core) + "
+            f"stopping / sideways / sim2real / margin / body / rungs items; the s7 numbers as in meta.score.s7. Records: {EX}\n")
+    block = head + "\n" + "\n".join(lines) + "\n"
+    print(block)
+    open(f"{EX}/EXAM.md", "w").write(block)
+    with open(f"{SIM}/results/EXAM.md", "a") as fh:
+        if fh.tell() == 0: fh.write("# Standardized walk exam (tools/exam.sh) -- one block per run, newest last\n\n")
+        fh.write(block + "\n")
+    print(f"-> {EX}/EXAM.md and {SIM}/results/EXAM.md")
+    sys.exit(0)
 E3 = a.exam == "3"   # EXAM #3 (2026-11-13) = Exam #2's tests + Test 6 (encoder offsets), scored by exam_score.score_e3
 if a.exam in ("2", "3"):   # EXAM #2 (2026-10-30): score by quality (exam_score.score_v2), one row per policy
     names = sorted({os.path.basename(p)[len("ladders_"):-len(".jsonl")] for p in glob.glob(f"{EX}/ladders_*.jsonl")} | set(names))

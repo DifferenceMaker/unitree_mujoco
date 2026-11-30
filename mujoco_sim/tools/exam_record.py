@@ -24,6 +24,10 @@ in the specific policy page"): aspired-isaac-lab/milestone_checkpoints/<slug>/ex
   EXAM #3 rev 3 (--rev 3, 2026-11-14; exam.sh's default since then): the rev-2 record on the rev-3 ladder (vx -0.50..+0.80, wz +-0.60:
               exam_score.ladder_tops(3)); meta.exam_rev 3, meta.score = score_e3(rev=3) (version 7, 'rev' 3), meta.score.e3.ladder = {tops,
               expected / ran rung counts per axis, extra, missing, match} (match False = the rig did not run that ladder: printed below).
+  EXAM #4 (--exam 4, 2026-11-30; EXAM2_SPEC section 18, the points table a PROPOSAL): the Exam #3 rev 3 record + "ab" = Test 7 (A -> stop
+              -> B: the pairs / refs / timing it ran, per B segment the "ab" numbers, + 5 Hz rows); meta.exam_version 4 (meta.exam_rev 3 = the
+              tests' revision), meta.score = exam_score.score_e4 (version 8: the Exam #3 rows x E4_CORE + the s7 items; meta.score.s7 = the flat
+              numbers, s7_detail, e4), meta.plant = {name, file, md5} (null = the stock world), meta.tau_cap_frac, meta.exam4 {rev, margin, world_env}.
   stumble     (exam #2, 2026-11-02) Test 5: the rough-floor record (field seed + checksum, per rung the ground-corrected swing apexes,
               scuffs / catches / trips, tilt, falls) + its rows at 10 Hz; None in older records (the report prints "—")
   homing      the 10 trial records (homing_<name>.jsonl) + per trial a 2 Hz copy of its 10 Hz trajectory (t, phase, x, y, yaw, cmd, truth vel)
@@ -51,6 +55,11 @@ ap.add_argument("--det", default=None, help="1 = the frame-stamped lock-step mod
 ap.add_argument("--test-reset", default=None, help="1 = every test began with a reset to the standing snapshot (meta.det.test_reset)")
 ap.add_argument("--p5-stands", default=None, help="how many times the stress pattern's stand was entered (meta.det.p5_stands; score_e3 default 3 for rev 2)")
 ap.add_argument("--homing-fixed", default=None, help="1 = Test 3 used the fixed start table (tools/homing_starts.py) -> meta.homing_starts")
+# the exam's WORLD (2026-11-30, exam.sh --plant / --cap): meta.plant, meta.tau_cap_frac; without them the record is what it was
+ap.add_argument("--plant-name", default=None); ap.add_argument("--plant-file", default=None); ap.add_argument("--plant-md5", default=None)
+ap.add_argument("--cap", default=None, help="BRIDGE_TAU_CAP_FRAC the rig ran (meta.tau_cap_frac; absent = the Bridge default 0.6)")
+ap.add_argument("--world-env", default=None, help="the plant's rig variables, ';'-separated (meta.exam4.world_env)")
+ap.add_argument("--margin", default=None, help="Exam #4: Test 6's margin pattern scale (meta.exam4.margin)")
 a = ap.parse_args()
 SIM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX, name, slug = a.exam_dir, a.name, a.slug
@@ -92,12 +101,13 @@ if stairs:
     stairs["rows"] = {"hz": 10, "cols": cols, "rows": rows} if rows else None
 
 ladders = pushes = stumble = enc = None
-E3 = a.exam == "3"   # Exam #3 (2026-11-13) = the Exam #2 record + Test 6
+E3 = a.exam in ("3", "4")   # Exam #3 (2026-11-13) = the Exam #2 record + Test 6; Exam #4 (2026-11-30) = the Exam #3 rev 3 record + Test 7
+E4 = a.exam == "4"
 iv = lambda x: int(x) if x not in (None, "") else None
 REV = iv(a.rev) if E3 else None   # rev 2 (2026-11-13): only an Exam #3 record carries a revision
 if a.rev not in (None, "") and not E3:
     print(f"exam_record: --rev {a.rev} ignored (only Exam #3 has revisions; --exam {a.exam})")
-if a.exam in ("2", "3"):
+if a.exam in ("2", "3", "4"):
     import re, subprocess
     ladders = load(f"{EX}/ladders_{name}.jsonl"); ladders = ladders[-1] if ladders else None
     pushes = load(f"{EX}/pushes_{name}.jsonl"); pushes = pushes[-1] if pushes else None
@@ -146,6 +156,13 @@ if a.exam in ("2", "3"):
                         keep.append(r)
             pushes["rows"] = {"hz": 10, "cols": cols, "rows": [[round(v, 3) if isinstance(v, float) else v for v in r] for r in keep]}
 
+ab = None
+if E4:   # Test 7 (2026-11-30): the record + its rows at 5 Hz (the numbers live in the segments)
+    ab = load(f"{EX}/ab_{name}.jsonl"); ab = ab[-1] if ab else None
+    if ab:
+        cols, rows = traj_rows(ab.get("traj_file"), every=2)
+        ab["rows"] = {"hz": 5, "cols": cols, "rows": [[round(v, 3) if isinstance(v, float) else v for v in r] for r in rows]} if rows else None
+PLANT = {"name": a.plant_name, "file": a.plant_file, "md5": a.plant_md5} if a.plant_name else None
 if E3:   # Test 6 (2026-11-13): the record + its rows at 2 Hz (the numbers live in the segments; the rows are for a drawing)
     enc = load(f"{EX}/enc_{name}.jsonl"); enc = enc[-1] if enc else None
     if enc:
@@ -159,7 +176,14 @@ spec = importlib.util.spec_from_file_location("exam_report_lib", os.path.join(SI
 score = None
 if spec and os.path.exists(spec.origin):
     lib = importlib.util.module_from_spec(spec); spec.loader.exec_module(lib)
-    if E3 and REV is not None:   # Exam #3 rev 2 (2026-11-13): the P5 rows read the worst of the repeated P5 stands; version 6 (rev 3: + the rev-3 ladder, version 7)
+    if E4:   # Exam #4 (2026-11-30): score_e3(rev=3) x E4_CORE + the s7 items (section 18)
+        score = lib.score_e4(handover, ladders, pushes, homing, enc=enc, ab=ab, n_homing=int(a.n), tilt_fail_deg=float(a.tilt_fail_deg) if a.tilt_fail_deg else None,
+                             rev=REV or 3, p5_stands=iv(a.p5_stands), plant=PLANT)
+        lc = (score.get("e3") or {}).get("ladder"); ac = (score.get("s7_detail") or {}).get("ab_check")
+        print(f"EXAM #4: score {score['score']} (Exam #3 {score['e4']['score_e3']}), world {score['e4']['world']}, missing {score['e4']['missing'] or '-'}"
+              + (f" | ladder {'MATCH' if lc['match'] else '!! MISMATCH'}" if lc else "") + (f" | Test 7 table {'MATCH' if ac['match'] else '!! MISMATCH'}" if ac else " | !! no Test 7 record"))
+        print("  s7: " + ", ".join(f"{k} {v}" for k, v in (score.get("s7") or {}).items()))
+    elif E3 and REV is not None:   # Exam #3 rev 2 (2026-11-13): the P5 rows read the worst of the repeated P5 stands; version 6 (rev 3: + the rev-3 ladder, version 7)
         score = lib.score_e3(handover, ladders, pushes, homing, enc=enc, n_homing=int(a.n), tilt_fail_deg=float(a.tilt_fail_deg) if a.tilt_fail_deg else None,
                              rev=REV, p5_stands=iv(a.p5_stands))
         lc = (score.get("e3") or {}).get("ladder")
@@ -193,9 +217,13 @@ if REV is not None:   # Exam #3 rev 2 (2026-11-13): the revision, the fixed homi
         hs = importlib.util.module_from_spec(hs_spec); hs_spec.loader.exec_module(hs)
         rec["meta"]["homing_starts"] = hs.meta(goal=(0.35, 0.0, 0.0), n=int(a.n))
     rec["meta"]["det"] = {"lockstep_det": iv(a.det), "test_reset": iv(a.test_reset), "p5_stands": iv(a.p5_stands)}
-if a.exam in ("2", "3"):
+if a.cap not in (None, ""): rec["meta"]["tau_cap_frac"] = float(a.cap)   # the exam's world (2026-11-30)
+if PLANT or E4: rec["meta"]["plant"] = PLANT                                # null = the stock world
+if E4: rec["meta"]["exam4"] = {"rev": 1, "margin": float(a.margin) if a.margin else None, "world_env": a.world_env.split(";") if a.world_env else None}
+if a.exam in ("2", "3", "4"):
     rec["ladders"], rec["pushes"], rec["stumble"] = ladders, pushes, stumble
-    if E3: rec["enc"] = enc   # only an Exam #3 record has the key (an Exam #2 record's structure is what it was)
+    if E3: rec["enc"] = enc   # only an Exam #3 record has the key
+    if E4: rec["ab"] = ab     # Test 7: only an Exam #4 record has the key (an Exam #2 record's structure is what it was)
     rec["meta"]["metrics_doc"] = "unitree_mujoco/mujoco_sim/results/EXAM2_SPEC.md"
 out_local = f"{EX}/exam_{name}.json"
 json.dump(rec, open(out_local, "w"), separators=(",", ":"))

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # exam.sh -- THE standardized walk-policy exam, N rigs in parallel (2026-10-28 evening).
-#   bash mujoco_sim/tools/exam.sh [--exam 3|2|1, default 3 since 2026-11-13] [--rev 3|2|1 (Exam #3; default 3 since 2026-11-14)] [--parallel 8] [--seed 1] [--n 10] [--balance SLUG] [--stop-dist 0.25] [--tag NAME] [--no-stairs] [--no-pushes] [--no-homing] [--stumble] <slug|name> ...
+#   bash mujoco_sim/tools/exam.sh [--exam 4|3|2|1, default 3 since 2026-11-13] [--plant <fit.json>|stock] [--cap 1.0] [--margin 1.3] [--rev 3|2|1 (Exam #3; default 3 since 2026-11-14)] [--parallel 8] [--seed 1] [--n 10] [--balance SLUG] [--stop-dist 0.25] [--tag NAME] [--no-stairs] [--no-pushes] [--no-homing] [--stumble] <slug|name> ...
 # EXAM #3 (2026-11-13, owner: "No flags. This is our new test"; results/EXAM2_SPEC.md sections 12 + 13) = --exam 3 = every test of Exam #2 v4,
 #   unchanged and in the same order, THEN Test 6 ENCODER OFFSETS (tools/exam2_test.sh enc): the sim's robot gets the fixed zero-offset patterns of
 #   tools/enc_patterns.py (reported joint angle = true + offset; P0 zero, P1..P4 inside the trained +-0.010 rad band, P5 = the measured
@@ -23,6 +23,20 @@
 #   ladder cut to vx -0.50..+0.80 and wz +-0.60 (vy +-0.30 unchanged): 26 / 12 / 24 rungs. The tops = tools/exam_score.py
 #   E3_REV3_LADDER_TOPS (ONE place; E3_REV3_WZ_TOP = the wz maximum), handed to the rig's commander as HOMING_LADDER_TOPS (read there only
 #   under LOCKSTEP_DET); meta.exam_rev 3, meta.score.version 7, meta.score.e3.ladder = the ladder it was scored on + whether it ran exactly that.
+# EXAM #4 (2026-11-30, operator: "the exam score IS the study's objective"; results/EXAM2_SPEC.md section 18, the POINTS TABLE a PROPOSAL,
+#   OPEN) = --exam 4: Exam #3 rev 3's tests unchanged and in the same order + TEST 7 "A -> stop -> B" LAST (the commander's "ab" plan line =
+#   tools/exam_score.py ab_plan_line(): 4 clean refs + 10 pairs, ~210 s of sim) + the commander's "s7" plan line (a signed lean block per
+#   segment: Exam #4's vy_roll); scored by tools/exam_score.py score_e4 (meta.score.version 8, meta.score.s7 = the flat s7 numbers).
+#   THE WORLD is a parameter (any DET exam; Exam #4's default = the plant named in results/EXAM4_PLANT, else --plant is required):
+#   --plant <fit.json> = EVERY test in that fitted plant (tools/balance_exam_plant.py: the scene variant -- joint friction, damping, armature,
+#     torso CoM, foot friction, contact softness, IMU mount -- + the rig variables delay / gear loss / stiction / flex / play / gain on the r2s
+#     sim copy) through the PATCHED launcher copy (tools/r2s_launcher.py: config.yaml never written); its 27 encoder offsets go to the
+#     commander ("enc_base": landed on sim 2.0 s, Test 6's patterns ride on them), P6 / P7 are dropped ("enc_info off": the plant carries
+#     the robot's ankle gap) and Test 6 adds the MARGIN pattern PM = the fitted offsets x --margin (default exam_score.E4_MARGIN, 1.3);
+#     --plant stock = the stock world. The record's meta.plant = {name, file, md5}, the tag gets _plant<name>.
+#   --dry-run = vendor, build the world, print the world and the first policy's plan, launch nothing (2026-11-30).
+#   --cap F = the Bridge's BRIDGE_TAU_CAP_FRAC in the rig (meta.tau_cap_frac; the robot runs 1.0 since 11-25, the Bridge code default is
+#     0.6): Exam #4's default 1.0; Exam #3 without --cap = the Bridge default as before.
 # --exam 2 = Exam #2 v4 EXACTLY as before 2026-11-13 (no Test 6, score_v4, exam_version 2): reproduces every v4 record; the running
 #   Optuna study s1_pilot is scored with it.
 # THE DEFAULT: the line "EXAM=..." below. Still 2 on 2026-11-13 (the s1_pilot watcher calls this script without --exam until its stored
@@ -57,20 +71,23 @@ SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"
 AIL="${AIL:-$REPOS/aspired-isaac-lab}"; ASPIRED_W="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}"; MMP="$ASPIRED_W/MovementModule/policy"
 EXAM=3; REV=3; PUSHES=1; STUMBLE=0; NOMS=0; PAR=8; PIN=1; FIRST=1; SEED=1; N=10; BALANCE="${HOMING_BALANCE:-}"; TAG="exam"; STAIRS=1; HOMING=1; HANDOVER=1; STOP_DIST=0.25
+PLANT=""; CAP=""; MARGIN=""; DRY=0
 FF="${EXAM_FF:-1}"   # 2026-11-03: the robot's arm gravity feedforward runs in EVERY rig (ActionModule/Utils/arm_ff_only.py in the container, as the ActionModule on the robot); EXAM_FF=0 = the pre-11-03 plant (PD-only arms)
 POLICIES=()
 while [[ $# -gt 0 ]]; do case "$1" in
   --exam) EXAM="$2"; shift 2;; --rev) REV="$2"; shift 2;; --no-pushes) PUSHES=0; shift;; --no-stumble) STUMBLE=0; shift;; --stumble) STUMBLE=1; shift;; --no-milestone) NOMS=1; shift;; --parallel) PAR="$2"; shift 2;; --seed) SEED="$2"; shift 2;; --stop-dist) STOP_DIST="$2"; shift 2;; --n) N="$2"; shift 2;; --balance) BALANCE="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
+  --plant) PLANT="$2"; shift 2;; --cap) CAP="$2"; shift 2;; --margin) MARGIN="$2"; shift 2;; --dry-run) DRY=1; shift;;
   --no-stairs) STAIRS=0; shift;; --no-handover) HANDOVER=0; shift;; --no-homing) HOMING=0; shift;; --no-pin) PIN=0; shift;; --first-instance) FIRST="$2"; shift 2;; -*) echo "unknown arg: $1"; exit 1;; *) POLICIES+=("$1"); shift;; esac; done
 [[ ${#POLICIES[@]} -gt 0 ]] || { sed -n '2,12p' "$0"; exit 1; }
 # Exam #3 (2026-11-13) = Exam #2's tests (EXB = the test set this run drives: every "exam #2" branch below reads it) + Test 6 (ENC)
-[[ "$EXAM" == 1 || "$EXAM" == 2 || "$EXAM" == 3 ]] || { echo "unknown --exam $EXAM (3 = Exam #3, 2 = Exam #2 v4, 1 = the 2026-10-29 exam)"; exit 1; }
+[[ "$EXAM" == 1 || "$EXAM" == 2 || "$EXAM" == 3 || "$EXAM" == 4 ]] || { echo "unknown --exam $EXAM (4 = Exam #4, 3 = Exam #3, 2 = Exam #2 v4, 1 = the 2026-10-29 exam)"; exit 1; }
 ENC=0; EXB="$EXAM"; [[ "$EXAM" == 3 ]] && { ENC=1; EXB=2; }
+AB=0; [[ "$EXAM" == 4 ]] && { ENC=1; EXB=2; AB=1; REV=3; }   # Exam #4 = Exam #3 rev 3's tests + Test 7 (the --rev flag does not apply)
 # Exam #3 rev 2 (2026-11-13): the de-randomized exam (DET = everything below that reads it); --exam 1 / 2 never see it
 # Exam #3 rev 3 (2026-11-14) = rev 2 (DET) + the rev-3 ladder (LTOPS = the commander's HOMING_LADDER_TOPS; empty = the commander's own ladder)
-DET=0; P5N=3; LTOPS=""; [[ "$EXAM" == 3 && ( "$REV" == 2 || "$REV" == 3 ) ]] && DET=1
+DET=0; P5N=3; LTOPS=""; [[ ( "$EXAM" == 3 || "$EXAM" == 4 ) && ( "$REV" == 2 || "$REV" == 3 ) ]] && DET=1
 [[ "$EXAM" != 3 || "$REV" == 1 || "$REV" == 2 || "$REV" == 3 ]] || { echo "unknown --rev $REV (Exam #3: 3 = the rev-3 ladder (vx to 0.8, wz +-0.6), 2 = de-randomized, 1 = the first Exam #3)"; exit 1; }
-if [[ "$EXAM" == 3 && "$REV" == 3 ]]; then
+if [[ ( "$EXAM" == 3 || "$EXAM" == 4 ) && "$REV" == 3 ]]; then
   LTOPS="$(cd "$SIM/tools" && python3 -c 'import exam_score as e; print(e.ladder_tops_env(3))')" || { echo "FATAL: no rev-3 ladder tops from tools/exam_score.py"; exit 1; }
   # a stack whose commander does not read HOMING_LADDER_TOPS would run the rev-2 ladder silently: refuse
   grep -q 'HOMING_LADDER_TOPS' "$ASPIRED_W/MovementModule/Utils/homing_commander.py" 2>/dev/null || {
@@ -83,6 +100,42 @@ if [[ $DET -eq 1 ]] && ! grep -q 'HOMING_PLAN_FILE' "$ASPIRED_W/MovementModule/U
   echo "FATAL: Exam #3 rev 2 needs a rig worktree with the LOCKSTEP_DET stack (Aspired branch MM_rig_derand); $ASPIRED_W has none."
   echo "       ASPIRED=<worktree with MM_rig_derand> bash $0 ...   or   --rev 1 (the first Exam #3)"; exit 1
 fi
+# Exam #4 needs a commander with Test 7 / the plan-line switches (Aspired MM_rig 2026-11-30)
+if [[ $AB -eq 1 ]] && ! grep -q 'def ab_parse' "$ASPIRED_W/MovementModule/Utils/homing_commander.py" 2>/dev/null; then
+  echo "FATAL: Exam #4 needs a rig worktree whose homing_commander has Test 7 (Aspired MM_rig, 2026-11-30); $ASPIRED_W has none."; exit 1
+fi
+# THE WORLD (2026-11-30): Exam #4's default plant = results/EXAM4_PLANT (one line: a fit file under mujoco_sim, or "stock"); the cap
+if [[ $AB -eq 1 && -z "$PLANT" ]]; then
+  PLANT="$(grep -v '^#' "$SIM/results/EXAM4_PLANT" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "$PLANT" ]] || { echo "FATAL: Exam #4 runs in a world: --plant <fit.json> | --plant stock (the default world is named in $SIM/results/EXAM4_PLANT, absent)"; exit 1; }
+  echo ">>> Exam #4 world = results/EXAM4_PLANT: $PLANT"
+fi
+[[ "$PLANT" == stock ]] && PLANT=""
+[[ $AB -eq 1 && -z "$CAP" ]] && CAP=1.0
+if [[ -n "$PLANT$CAP" && $DET -ne 1 ]]; then echo "FATAL: --plant / --cap need the de-randomized exam (--exam 4, or --exam 3 rev 2 / 3)"; exit 1; fi
+if [[ -n "$PLANT" && $STUMBLE -eq 1 ]]; then echo "FATAL: --plant with --stumble (Test 5 makes its own scene) is not supported"; exit 1; fi
+LAUNCH="run_mujoco_homing.sh"; WORLD_ENV=(); WORLD_PLAN=(); PNAME=""; PFILE=""; PMD5=""
+if [[ -n "$PLANT$CAP" ]]; then   # the PATCHED launcher copy: the scene by -s (config.yaml never written), the cap forwarded to the Bridge
+  python3 "$SIM/tools/r2s_launcher.py" || { echo "FATAL: tools/r2s_launcher.py"; exit 1; }
+  LAUNCH=".r2s_homing.sh"; [[ -n "$CAP" ]] && WORLD_ENV+=(BRIDGE_TAU_CAP_FRAC="$CAP")
+fi
+if [[ -n "$PLANT" ]]; then
+  PFILE="$(cd "$SIM" && realpath "$PLANT" 2>/dev/null)"; [[ -f "$PFILE" ]] || { echo "FATAL: plant file $PLANT not found"; exit 1; }
+  PNAME="$(basename "$PFILE" .json)"; PNAME="${PNAME#plant_fit_cl_}"; PMD5="$(md5sum "$PFILE" | cut -c1-32)"
+  PE="$(cd "$SIM" && "${PLANT_PY:-python3}" tools/balance_exam_plant.py "$PFILE" "ex$(tr -cd 'A-Za-z0-9' <<< "$PNAME")" "${CAP:-0.6}")" || { echo "FATAL: the plant variant ($PFILE)"; exit 1; }
+  ENCB=""
+  while IFS= read -r l; do case "$l" in ENC=*) ENCB="${l#ENC=}";; BRIDGE_TAU_CAP_FRAC=*) ;; ?*) WORLD_ENV+=("$l");; esac; done <<< "$PE"
+  B="$SIM/../simulate_r2s/build/unitree_mujoco"; [[ -x "$B" ]] || { echo "FATAL: $B missing (tools/r2s_sim_build.sh)"; exit 1; }
+  WORLD_ENV+=(R2S_MJ_BIN="$B")
+  [[ $(wc -w <<< "$ENCB") -eq 27 ]] && WORLD_PLAN+=("enc_base $ENCB") || { echo "FATAL: the plant gave no 27 encoder offsets"; exit 1; }
+  WORLD_PLAN+=("enc_info off")   # the plant carries the robot's ankle gap: P6 / P7 on top would apply it twice (section 18)
+  [[ -z "$MARGIN" ]] && MARGIN="$(cd "$SIM/tools" && python3 -c 'import exam_score as e; print(e.E4_MARGIN)')"
+  WORLD_PLAN+=("enc_margin $MARGIN")
+  [[ "$TAG" == *"_plant$PNAME"* ]] || TAG="${TAG}_plant$PNAME"
+  echo ">>> WORLD = plant $PNAME ($PFILE, md5 ${PMD5:0:12}): ${WORLD_ENV[*]}; encoder base max |$(tr ' ' '\n' <<< "$ENCB" | sed 's/-//' | sort -g | tail -1)| rad; Test 6 margin x $MARGIN, P6 / P7 off"
+fi
+[[ -n "$CAP" ]] && echo ">>> BRIDGE_TAU_CAP_FRAC = $CAP in every rig (meta.tau_cap_frac)"
+AB_LINE=""; [[ $AB -eq 1 ]] && { AB_LINE="$(cd "$SIM/tools" && python3 -c 'import exam_score as e; print(e.ab_plan_line())')" || { echo "FATAL: no Test 7 plan line from tools/exam_score.py"; exit 1; }; }
 # v4 (2026-11-09): the balance partner = the line's CURRENT balance policy of the rig worktree, read now (one value for the whole run)
 if [[ -z "$BALANCE" ]]; then
   BALANCE="$(tr -d '[:space:]' < "$MMP/CURRENT_BALANCE" 2>/dev/null)"
@@ -115,13 +168,21 @@ if [[ "$EXB" == 2 ]]; then   # the commander knobs of exam #2 (forwarded into th
 fi
 T_START=$(date +%s)
 plan_lines() {  # Exam #3 rev 2: the whole exam as the commander's command lines, in the drivers' order (handover.sh / exam2_test.sh / homing_trials.sh)
+  if [[ $AB -eq 1 ]]; then echo "s7"; fi                      # Exam #4: settings first (the commander reads the whole plan before its first step)
+  local wl; for wl in "${WORLD_PLAN[@]}"; do echo "$wl"; done   # the plant world: enc_base / enc_info off / enc_margin
   if [[ $HANDOVER -eq 1 ]]; then for p in default right_up_left_side both_forward; do echo "handover -3 0 0 $p"; done; fi
   if [[ $STAIRS -eq 1 ]]; then echo "ladders -3 0 180"; fi
   if [[ $PUSHES -eq 1 ]]; then echo "pushes -3 0 180"; fi
   if [[ $HOMING -eq 1 ]]; then python3 "$SIM/tools/homing_starts.py" --goal "0.35 0 0" --n "$N" | sed 's/^/trial /; s/$/ 0.35 0 0/'; fi
   if [[ $STUMBLE -eq 1 ]]; then echo "stumble"; fi
   if [[ $ENC -eq 1 ]]; then echo "enc"; fi
+  if [[ $AB -eq 1 ]]; then echo "$AB_LINE"; fi                 # Exam #4 Test 7: LAST (every test before it keeps its frames)
 }
+if [[ $DRY -eq 1 ]]; then   # 2026-11-30: the world + the plan, nothing launched
+  echo ">>> DRY RUN (nothing launched): launcher $LAUNCH; world env: ${WORLD_ENV[*]:-(stock, Bridge default cap)}"
+  echo ">>> the plan every rig would queue ($(plan_lines | wc -l) lines):"; plan_lines | cut -c1-200
+  exit 0
+fi
 pop() { ( flock 9; local l; l=$(head -1 "$Q"); [[ -n "$l" ]] && { tail -n +2 "$Q" > "$Q.tmp" && mv "$Q.tmp" "$Q"; echo "$l"; } ) 9>"$Q.lock"; }
 
 worker() {  # worker <instance k>
@@ -138,19 +199,19 @@ worker() {  # worker <instance k>
     echo "[$k] $(date +%T) $name: launch${LOCOSW_CPUS:+ on cpus $LOCOSW_CPUS}"
     bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; sleep 1
     link0="$(readlink "$SIM/logs/stack_locosw_latest_$k.log" 2>/dev/null)"
-    local DETENV=() b_ho="" b_st="" b_pu="" b_hm="" b_su="" b_en=""
+    local DETENV=() b_ho="" b_st="" b_pu="" b_hm="" b_su="" b_en="" b_ab=""
     if [[ $DET -eq 1 ]]; then   # rev 2: the plan + every record file's line count BEFORE the rig starts (the commander runs the tests back to back)
       plan_lines > "$EX/plan_$name.txt"
-      for f in handover staircase pushes homing_trials stumble enc; do touch "$SIM/logs/${f}_$k.jsonl"; done
+      for f in handover staircase pushes homing_trials stumble enc ab; do touch "$SIM/logs/${f}_$k.jsonl"; done
       b_ho=$(wc -l < "$SIM/logs/handover_$k.jsonl"); b_st=$(wc -l < "$SIM/logs/staircase_$k.jsonl"); b_pu=$(wc -l < "$SIM/logs/pushes_$k.jsonl")
-      b_hm=$(wc -l < "$SIM/logs/homing_trials_$k.jsonl"); b_su=$(wc -l < "$SIM/logs/stumble_$k.jsonl"); b_en=$(wc -l < "$SIM/logs/enc_$k.jsonl")
+      b_hm=$(wc -l < "$SIM/logs/homing_trials_$k.jsonl"); b_su=$(wc -l < "$SIM/logs/stumble_$k.jsonl"); b_en=$(wc -l < "$SIM/logs/enc_$k.jsonl"); b_ab=$(wc -l < "$SIM/logs/ab_$k.jsonl")
       DETENV=(LOCKSTEP_DET=1 LOCKSTEP_DET_FF="$FF" HOMING_PLAN_FILE="/unitree_mujoco/mujoco_sim/logs/exam/${EX##*/}/plan_$name.txt" HOMING_TEST_RESET=1 HOMING_ENC_STRESS_STANDS="$P5N")
       [[ -n "$LTOPS" ]] && DETENV+=(HOMING_LADDER_TOPS="$LTOPS")   # rev 3: the rev-3 ladder (rev 2: unset = the commander's LADDER_AXES)
       if [[ "${EXAM_TRACE:-0}" == 1 ]]; then mkdir -p "$EX/trace"; DETENV+=(SIM_TRACE="$EX/trace/sim_$name.txt" MM_TRACE="/unitree_mujoco/mujoco_sim/logs/exam/${EX##*/}/trace/mm_$name.txt"); fi
       echo "[$k] $(date +%T) $name: rev $REV plan $(wc -l < "$EX/plan_$name.txt") lines (de-randomized: frame-stamped streams, reset before each test, P5 x $P5N, fixed homing starts)${LTOPS:+; ladder $LTOPS}"
     fi
     if [[ $DET -eq 1 ]]; then
-      (cd "$SIM" && env "${DETENV[@]}" HOMING_WALK="$name" HOMING_BALANCE="$BALANCE" HOMING_STOP_DIST="$STOP_DIST" LOCOSW_LOCKSTEP=1 HOMING_SEED="$SEED" METRICS=0 bash run_mujoco_homing.sh > "$EX/rig_$name.log" 2>&1 &)
+      (cd "$SIM" && env "${DETENV[@]}" "${WORLD_ENV[@]}" HOMING_WALK="$name" HOMING_BALANCE="$BALANCE" HOMING_STOP_DIST="$STOP_DIST" LOCOSW_LOCKSTEP=1 HOMING_SEED="$SEED" METRICS=0 bash "$LAUNCH" > "$EX/rig_$name.log" 2>&1 &)
     else
     (cd "$SIM" && HOMING_WALK="$name" HOMING_BALANCE="$BALANCE" HOMING_STOP_DIST="$STOP_DIST" LOCOSW_LOCKSTEP=1 HOMING_SEED="$SEED" METRICS=0 bash run_mujoco_homing.sh > "$EX/rig_$name.log" 2>&1 &)
     fi
@@ -166,6 +227,10 @@ worker() {  # worker <instance k>
     if [[ $ok -ne 1 ]]; then
       echo "[$k] $(date +%T) $name: !! rig / commander did not come up"; grep -E 'Traceback|refused|sim died|ENGAGED' "$L" | tail -3 | sed "s/^/[$k]    /"
       echo "$name NO_COMMANDER" >> "$EX/failed.txt"; bash "$SIM/run_mujoco_homing.sh" stop >/dev/null 2>&1; continue
+    fi
+    if [[ -n "$CAP" ]]; then   # the world: the Bridge must say the cap it runs (its own start-up line)
+      local capx=""; for i in $(seq 1 30); do capx="$(grep -a -m1 -o 'tau cap [0-9.]*x' "$L" 2>/dev/null)"; [[ -n "$capx" ]] && break; sleep 1; done
+      [[ "$capx" == "tau cap $(printf '%.2f' "$CAP")x" ]] && echo "[$k]    Bridge: $capx" || { echo "[$k]    !! Bridge cap '$capx' != $CAP"; echo "$name CAP_MISMATCH $capx" >> "$EX/failed.txt"; }
     fi
     local balx; balx="$(grep -a -m1 -o 'SHADOW POLICY[^:]*: [^:]*' "$L" | sed 's/.*: //')"   # v4: the balance MovementModule actually loaded
     [[ "$balx" == "$BALANCE" ]] && echo "[$k]    balance in the rig: $balx" || { echo "[$k]    !! balance in the rig '$balx' != $BALANCE"; echo "$name BALANCE_MISMATCH $balx" >> "$EX/failed.txt"; }
@@ -225,9 +290,16 @@ worker() {  # worker <instance k>
       local ME; ME=$(ls -t "$SIM"/logs/mujoco_locosw_*_"$k".log 2>/dev/null | head -1); [[ -n "$ME" ]] && grep -a '^\[ENC\]' "$ME" > "$EX/enc_sim_$name.log"
       echo "[$k]    sim [ENC] lines: $(wc -l < "$EX/enc_sim_$name.log" 2>/dev/null || echo 0) (ON $(grep -c 'offsets ON' "$EX/enc_sim_$name.log" 2>/dev/null))"
     fi
+    if [[ $AB -eq 1 ]]; then   # EXAM #4 Test 7 (2026-11-30): A -> stop -> B, LAST
+      local a0; a0=$(wc -l < "$SIM/logs/ab_$k.jsonl" 2>/dev/null || echo 0); [[ $DET -eq 1 ]] && a0="$b_ab"; local ta0; ta0=$(date +%s)
+      EXAM_PLAN_BASE="$b_ab" bash "$SIM/tools/exam2_test.sh" ab --timeout 600 > "$EX/ab_$name.log" 2>&1; tail -n +"$((a0 + 1))" "$SIM/logs/ab_$k.jsonl" > "$EX/ab_$name.jsonl"
+      echo "[$k] $(date +%T) $name: Test 7 $(head -1 "$EX/ab_$name.log" | cut -c1-120) | wall $(( $(date +%s) - ta0 )) s"
+      grep -a "EXAM #4" "$L" | head -6 | sed "s/^/[$k]    /" | cut -c1-200   # the commander's world lines (plant offsets echoed, margin, P6 / P7 off)
+    fi
     M=$(ls -t "$SIM"/logs/mujoco_locosw_*_"$k".log 2>/dev/null | head -1); [[ -n "$M" ]] && grep -E 'HEADLESS\] sim_t' "$M" | tail -1 | sed "s/^/[$k]    /"
     # the exam record that travels with the milestone (fleetdeck draws the sheets from it) -- JSON in git, no PNG
-    python3 "$SIM/tools/exam_record.py" "$EX" "$name" "${slug:-$name}" --tag "$TAG" --seed "$SEED" --n "$N" --balance "$BALANCE" --stop-dist "$STOP_DIST" --exam "$EXAM" --instance "$k" --arm-ff "$FF" $([[ $NOMS -eq 1 ]] && echo "--ail /nonexistent") $([[ $DET -eq 1 ]] && echo "--rev $REV --det 1 --test-reset 1 --p5-stands $P5N --homing-fixed 1") 2>&1 | sed "s/^/[$k]    /"
+    python3 "$SIM/tools/exam_record.py" "$EX" "$name" "${slug:-$name}" --tag "$TAG" --seed "$SEED" --n "$N" --balance "$BALANCE" --stop-dist "$STOP_DIST" --exam "$EXAM" --instance "$k" --arm-ff "$FF" $([[ $NOMS -eq 1 ]] && echo "--ail /nonexistent") $([[ $DET -eq 1 ]] && echo "--rev $REV --det 1 --test-reset 1 --p5-stands $P5N --homing-fixed 1") \
+      ${CAP:+--cap "$CAP"} ${PNAME:+--plant-name "$PNAME" --plant-file "${PFILE#$REPOS/}" --plant-md5 "$PMD5" --world-env "$(IFS=';'; echo "${WORLD_ENV[*]}")"} $([[ $AB -eq 1 && -n "$MARGIN" ]] && echo "--margin $MARGIN") 2>&1 | sed "s/^/[$k]    /"
     grep -c "POSE GAP" "$L" 2>/dev/null | sed "s/^/[$k]    pose gaps: /"
     if [[ "$FF" == 1 ]]; then   # the ff sender's log + the Bridge's ff events (APPLIED / reverted / MUTED / LIVE) travel with the exam
       docker exec "archb_locosw_$k" cat /tmp/arm_ff_only.log > "$EX/ff_$name.log" 2>/dev/null

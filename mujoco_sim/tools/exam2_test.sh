@@ -4,6 +4,7 @@
 #   bash mujoco_sim/tools/exam2_test.sh pushes  [--start "-3 0 180"] [--timeout 600]
 #   bash mujoco_sim/tools/exam2_test.sh stumble [--start "x y yaw"] [--timeout 300]      # Test 5 (2026-11-02): needs a rig launched with LOCOSW_STUMBLE_SEED
 #   bash mujoco_sim/tools/exam2_test.sh enc     [--start "x y yaw"] [--timeout 500]      # Test 6 (2026-11-13, Exam #3): needs a sim built from 2026-11-13 on ("enc_at")
+#   bash mujoco_sim/tools/exam2_test.sh ab      [--start "x y yaw"] [--timeout 600]      # Test 7 (2026-11-30, Exam #4): A -> stop -> B (EXAM2_SPEC section 18)
 # ladders: teleport, a 20 s stand (stance + the joint state for the stance drawing), then per axis a continuous ladder of 0.05 rungs
 #   (4 s each, the last 2.5 s measured) up to the top, a 4 s stop, the same ladder backwards, a 4 s stop: vx 0.05..1.00 / -0.05..-0.50,
 #   vy +-0.05..0.30, wz +-0.05..0.80 (340 s of sim). Record -> logs/staircase[$SFX].jsonl (kind "ladders").
@@ -25,7 +26,7 @@
 set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WHAT="${1:-}"; shift || true
-[[ "$WHAT" == ladders || "$WHAT" == pushes || "$WHAT" == stumble || "$WHAT" == enc ]] || { sed -n '2,23p' "$0"; exit 1; }
+[[ "$WHAT" == ladders || "$WHAT" == pushes || "$WHAT" == stumble || "$WHAT" == enc || "$WHAT" == ab ]] || { sed -n '2,24p' "$0"; exit 1; }
 START="-3 0 180"; TO=$([[ "$WHAT" == ladders ]] && echo 900 || echo 600)
 [[ "$WHAT" == stumble ]] && { START=""; TO=300; }   # no coordinates = the commander uses the field's own start
 [[ "$WHAT" == enc ]] && { START=""; TO=500; }       # no coordinates = the commander's ENC_START
@@ -39,7 +40,9 @@ grep -q "\[homing\] pose=" "$LOG" || { echo "FATAL: homing_commander not up in $
 touch "$JL"; n0=$(wc -l < "$JL")
 # EXAM_PLAN_BASE (Exam #3 rev 2, 2026-11-13): the item is in the commander's plan file already -- send nothing, wait for the record after
 # the line count exam.sh took before the rig started
-if [[ -n "${EXAM_PLAN_BASE:-}" ]]; then n0="$EXAM_PLAN_BASE"; else echo "$WHAT${START:+ $START}" >> "$CMD"; fi
+if [[ -n "${EXAM_PLAN_BASE:-}" ]]; then n0="$EXAM_PLAN_BASE"
+elif [[ "$WHAT" == ab ]]; then (cd "$SIM/tools" && python3 -c 'import exam_score as e, sys; print(e.ab_plan_line(*map(float, sys.argv[1:4])))' $START) >> "$CMD"   # Test 7: the line carries its table
+else echo "$WHAT${START:+ $START}" >> "$CMD"; fi
 for _i in $(seq 1 $((TO * 2))); do [[ "$(wc -l < "$JL")" -gt "$n0" ]] && break; sleep 0.5; done
 [[ "$(wc -l < "$JL")" -gt "$n0" ]] || { echo "!! no $WHAT record within $TO s"; echo "stop" >> "$CMD"; exit 3; }
 python3 - "$JL" <<'PY'
@@ -67,6 +70,11 @@ for s in S:
                   f"  yaw {s.get('yaw_change_deg')} deg  z {s.get('z_mean')} (1 s min {s.get('z_run_min')})  tilt peak {s.get('tilt_peak')}")
     if s.get("floor_contact"): extra += f"  FLOOR {s['floor_contact']}"
     if (s.get("self_contact") or {}).get("peak_N", 0) > 20: extra += f"  self-contact {s['self_contact']}"
+    if s.get("ab"):   # Test 7 (2026-11-30): B's start
+        q = s["ab"]
+        extra += f"  B: lat max {100 * q['lat_max_m']:.1f} end {100 * q['lat_end_m']:+.1f} cm  roll peak {q.get('roll_peak_deg')} deg (ref {q.get('roll_ref_deg')})  yaw {q.get('yaw_change_deg')} deg"
+    if s["name"].endswith(":stop") and s.get("sep_end") is not None:
+        extra += f"  rest stance sep {s['sep_end']:.3f} stag {s.get('stag_end'):+.3f} m  lifts {len(s.get('lift_t') or [])}"
     if s.get("enc") and s["enc"].get("T"):   # Test 6 (2026-11-13): the segment's raw bias numbers (the paired differences are the scorer's)
         e = s["enc"]
         extra += (f"  ENC {e['phase']}: pitch {e['pitch']:+.2f} roll {e['roll']:+.2f} deg  drift {e['drift_mm_s']:.1f} mm/s  yaw {e['yaw_rate_deg_s']:+.2f} deg/s"
