@@ -79,13 +79,25 @@ STOCK = {"fric_hip": 0.2, "fric_knee": 0.2, "fric_ankle": 0.2, "loss_hip": 0.0, 
          "lr_ratio": 1.0, "delay_ms": 4.0, "com_x": 0.0, "com_y": 0.0, "foot_mu": 1.0, "contact_tc": 0.02, "contact_dr": 1.0, "imu_roll": 0.0, "imu_pitch": 0.0,
          "flex_ap": 0.0, "flex_ar": 0.0, "flex_hr": 0.0, "stic_hip": 0.0, "stic_ka": 0.0, **{k: 0.0 for k in ENC},
          # 2026-11-26 day: joint play (rad, the free band's half-width), motor gain error, link masses (scale)
-         "play_ap": 0.0, "play_ar": 0.0, "play_hr": 0.0, "gain_hip": 1.0, "gain_knee": 1.0, "gain_ankle": 1.0, "mass_leg": 1.0, "mass_torso": 1.0}
+         "play_ap": 0.0, "play_ar": 0.0, "play_hr": 0.0, "gain_hip": 1.0, "gain_knee": 1.0, "gain_ankle": 1.0, "mass_leg": 1.0, "mass_torso": 1.0,
+         # 2026-11-30 night (structure for the stops and the drift; each OFF at its stock value, so older vectors give the same rig):
+         #   sea_ar / sea_ap  a DAMPED series compliance at the ankle roll / pitch motors (tools/r2s_sea_build.sh): k rad/Nm, damper D
+         #                    (sea_*_d, Nm s/rad), stop (sea_*_max, rad; 0 = none); the deflection is a state, reported q = true q + delta
+         #   flex_hy, play_hy hip-yaw load flex (rad/Nm) / play (rad) through the existing SIM_FLEX / SIM_PLAY paths (motors 0 and 6)
+         #   foot_tor         the foot-floor TORSIONAL friction (MuJoCo's second friction number, stock 0.005): foot yaw slip
+         #   sole_dmin, sole_w  a SOFT SOLE: the foot-floor contact's solimp = (sole_dmin, 0.95, sole_w, 0.5, 2) instead of MuJoCo's
+         #                    (0.9, 0.95, 0.001, 0.5, 2): the contact is soft for the first sole_w of penetration and stiffens after it
+         "sea_ar": 0.0, "sea_ar_d": 0.0, "sea_ar_max": 0.0, "sea_ap": 0.0, "sea_ap_d": 0.0, "sea_ap_max": 0.0,
+         "flex_hy": 0.0, "play_hy": 0.0, "foot_tor": 0.005, "sole_dmin": 0.0, "sole_w": 0.001,
+         # sole_soft: the soft sole as ONE number s in [0, 1] for the search: solimp dmin = 0.9 - 0.6 s, width = 0.001 + 0.004 s
+         # (s 0 = MuJoCo's default (0.9, 0.001); 0.33 ~ scan b3 (0.7, 0.002); 1 = scan b2 (0.3, 0.005)); used when sole_dmin is 0
+         "sole_soft": 0.0}
 HIPF = ("fric_hy", "fric_hp", "fric_hr")      # the hip friction per joint (2026-11-26 day); absent = fric_hip on all three
 
 
 def full(p):
     """a vector with every key: stock where it says nothing, and the three hip frictions from fric_hip if it does not split them"""
-    q = {**STOCK, **(p or {})}
+    q = resolve_as({**STOCK, **(p or {})})
     for k in HIPF:
         q.setdefault(k, q["fric_hip"])
     return q
@@ -99,11 +111,59 @@ SPACE = {"fric_hip": (0.0, 8.0), "loss_hip": (0.0, 0.3), "loss_ka": (0.0, 0.3), 
          "contact_tc": (0.004, 0.016), "fric_knee": (0.0, 4.0), "fric_ankle": (0.0, 3.0), "damp_scale": (0.0, 1.5),
          "fric_hy": (0.0, 8.0), "fric_hp": (0.0, 8.0), "fric_hr": (0.0, 8.0), "play_ap": (0.0, 0.03), "play_ar": (0.0, 0.03), "play_hr": (0.0, 0.03),
          "gain_hip": (0.8, 1.4), "gain_knee": (0.8, 1.4), "gain_ankle": (0.8, 1.4), "mass_leg": (0.85, 1.15), "mass_torso": (0.9, 1.1),
-         **{k: ((-0.10, 0.10) if "_ap_" in k else (-0.06, 0.06)) for k in ENC}}
+         **{k: ((-0.10, 0.10) if "_ap_" in k else (-0.06, 0.06)) for k in ENC},
+         "sea_ar": (0.0, 0.012), "sea_ar_d": (0.0, 40.0), "sea_ar_max": (0.0, 0.10), "sea_ap": (0.0, 0.006), "sea_ap_d": (0.0, 40.0), "sea_ap_max": (0.0, 0.10),
+         "flex_hy": (0.0, 0.004), "play_hy": (0.0, 0.06), "foot_tor": (0.0005, 0.05), "sole_dmin": (0.0, 0.95), "sole_w": (0.0005, 0.01), "sole_soft": (0.0, 1.0),
+         # 2026-11-30 night: the encoder pairs as their one-sided part a and mirror-symmetric part s (tools/drift_ablate.py): pitch joints
+         # a = (L - R) / 2, s = (L + R) / 2; roll / yaw joints a = (L + R) / 2, s = (L - R) / 2 (see ENC_AS)
+         **{f"{c}_{j}": (-0.06, 0.06) for j in ("hy", "hp", "hr", "kn", "ar") for c in ("a", "s")}, "a_ap": (-0.10, 0.10), "s_ap": (-0.10, 0.10)}
+
+# the (a, s) parametrisation of an encoder pair (2026-11-30 night): a vector may carry a_<j> / s_<j> instead of enc_<j>_l / enc_<j>_r;
+# a reflection in the sagittal plane keeps a pitch angle and flips a roll / yaw angle, so the part that biases the robot to ONE side is
+#     pitch (hp, kn, ap):  a = (L - R) / 2,  s = (L + R) / 2   ->  L = s + a, R = s - a
+#     roll / yaw (hy, hr, ar):  a = (L + R) / 2,  s = (L - R) / 2   ->  L = a + s, R = a - s
+# Worked (n3best ankle roll): L -0.0140, R +0.0513 -> a = +0.0186 (both ankles 1.07 deg the same way), s = -0.0327.
+ENC_PITCH = ("hp", "kn", "ap")
+
+
+def as_from_lr(j, L, R):
+    return ((L - R) / 2, (L + R) / 2) if j in ENC_PITCH else ((L + R) / 2, (L - R) / 2)
+
+
+def lr_from_as(j, a, s):
+    return (s + a, s - a) if j in ENC_PITCH else (a + s, a - s)
+
+
+def resolve_as(p):
+    """a vector with a_<j> / s_<j> keys -> the same vector with enc_<j>_l / enc_<j>_r set from them (the a / s keys removed)"""
+    q = dict(p)
+    for j in LEG:
+        if f"a_{j}" in q or f"s_{j}" in q:
+            a0, s0 = as_from_lr(j, q.get(f"enc_{j}_l", 0.0), q.get(f"enc_{j}_r", 0.0))
+            L, R = lr_from_as(j, q.pop(f"a_{j}", a0), q.pop(f"s_{j}", s0))
+            q[f"enc_{j}_l"], q[f"enc_{j}_r"] = L, R
+    return q
 
 SCALE = {"tilt": 0.5, "sway": 0.3, "drift": 0.03, "yawrate": 2.0, "posture": 0.02, "stops": 1.5, "rock": 1.5, "trace": 1.0, "rate": 0.6, "lift": 1.0, "rest": 0.5}
 WEIGHT = {"tilt": 1.0, "sway": 0.5, "drift": 1.0, "posture": 0.5, "stops": 1.0, "trace": 1.0, "gait": 1.0, "rest": 1.0}
 GROUP = {"yawrate": "drift", "rock": "stops", "rate": "gait", "lift": "gait"}       # a statistic with its own scale -> the group it is weighed in
+# ── the SECOND score J2 (2026-11-30 night; J above is unchanged and is reported beside it) ──────────────────────────────────────────
+#   drift     the sim side read with the ROBOT's leg odometry too (keys odrift / oyawrate; J's drift keeps the sim's true motion), so
+#             both sides carry the same odometry error (leg odometry vs the sim's truth: +8 mm/s forward / -5 backward on average)
+#   straight  NEW: the lateral velocity of each straight block (fwd / back, every segment vy = 0 and wz = 0 as the user sent it), leg
+#             odometry on both sides, scale 0.03 m/s, weight 1 -- the drift group holds 2 such entries among ~20 per run
+#   stops     the steps in the 4 s after a stop (scale 1.5) as before, weight 1 -> 1.5
+#   rock      the roll's swing after a stop (scale 1.5 deg) as its OWN group, weight 1.5 (in J it is averaged into stops)
+#   J2_run = sum_g w_g mean_k min(((sim_k - robot_k) / s_g)^2, 16) / sum_g w_g,   w: tilt 1, sway .5, drift 1, posture .5, stops 1.5,
+#            rock 1.5, trace 1, gait 1, rest 1, straight 1 (sum 10); stops + rock = 30 % of J2 (J: stops 1 of 7 = 14 %)
+# Worked: the robot takes 6 steps after a stop, the sim 1 -> ((1 - 6) / 1.5)^2 = 11.1 on that entry; weighed 1.5 / 10 instead of 1 / 7.
+SCALE.update({"odrift": 0.03, "oyawrate": 2.0, "straight": 0.03})
+WEIGHT2 = {"tilt": 1.0, "sway": 0.5, "drift": 1.0, "posture": 0.5, "stops": 1.5, "rock": 1.5, "trace": 1.0, "gait": 1.0, "rest": 1.0, "straight": 1.0}
+GROUP2 = {"odrift": "drift", "oyawrate": "drift", "drift": "-", "yawrate": "-", "rate": "gait", "lift": "gait"}   # "-" = not in J2
+SCORE = "J"            # the search's objective: "J" (the score of 2026-11-25..30) or "J2"
+YAW = "sim"            # "sim": the rig's MovementModule runs its own yaw-hold on the sim's heading (every replay before 2026-11-30 night);
+                       # "robot": the rig's yaw-hold is OFF and the plan carries the robot's SENT wz (robot_wz_plan)
+ROBOT_V = 2            # robot_<run>.json cache version (2: + odrift / oyawrate / straight keys)
 CAP_E2 = 16.0
 SLOTS = tuple(range(40, 52))
 GAP_S = 8.0
@@ -116,8 +176,83 @@ def cap_of(run):
     return pf.cap_frac_of("bag_" + RUNS[run][0])
 
 
-def plan_of(run):
+def plan_of(run, yaw=None):
+    """the replay plan the RIG runs: the tab log's (the user's commands; the rig's own yaw-hold steers) or, with YAW == "robot", the same
+    plan whose spec carries the robot's sent wz (robot_wz_plan). The score's blocks always come from the user's segments."""
+    if (yaw or YAW) == "robot":
+        return robot_wz_plan(run)
     return os.path.join(RECS, "tabs_" + RUNS[run][0], "replay_plan.json")
+
+
+YH_Q = 0.002          # rad/s: the quantum of the replayed yaw-hold command (the robot's wz_sent = K err, K 1.0: 0.002 rad of heading)
+
+
+def robot_wz_plan(run, force=False):
+    """the run's replay plan with the robot's OWN yaw-hold turn commands (2026-11-30 night): MovementModule's yaw-hold (K 1.0, deadband
+    0.03 rad, clip 0.4 rad/s) turned the user's wz = 0 into wz_sent = K (yaw_ref - yaw) on the robot's IMU heading, and the bag's
+    /MovementModule/cmd_applied = [vx, vy, wz_sent, wz_user, stamp] holds it at 50 Hz. On the replay's 20 ms grid t_k:
+        wz(t_k) = wz_user(plan, t_k) + q(wz_sent - wz_user)(bag, the last sample at or before t_k + 10 ms),   q = round to YH_Q
+    while the user's wz is 0 (any user wz released the hold on the robot: then wz = the user's). vx / vy stay the plan's. The rig then
+    runs with ARCHB_YAW_HOLD=0 (replay_run.sh --yawhold 0), so the sim gets the robot's turn commands whatever its own heading does.
+    The plan's "segments" (what the score blocks on) stay the user's; only "spec" (what the rig runs) changes. -> path (cached)"""
+    import bag_read as br
+    import replay_align as ra
+    src = os.path.join(RECS, "tabs_" + RUNS[run][0], "replay_plan.json")
+    out_d = os.path.join(OUT, "yawhold", run)
+    out = os.path.join(out_d, "replay_plan.json")
+    if os.path.exists(out) and not force:
+        return out
+    plan = json.load(open(src))
+    B = br.load(os.path.join(BAGS, "bag_" + RUNS[run][0]))
+    al = br.align(B, plan, os.path.dirname(plan["log"]))
+    tb = B["cmd_t"] - al["t_switch"]
+    C = B["cmd"].astype(np.float64)
+    if C.shape[1] < 4 or not np.all(B["cmd_w"] >= 4):
+        raise SystemExit(f"{run}: cmd_applied has no wz_sent column")
+    n = int(round(plan["duration"] / 0.02))
+    rows, prev = [], None
+    for k in range(n):
+        tk = round(k * 0.02, 2)
+        vx, vy, wz, _ = ra.cmd_at(plan["segments"], tk + 1e-6)
+        j = int(np.searchsorted(tb, tk + 0.010, side="right")) - 1
+        yh = 0.0
+        if wz == 0.0 and j >= 0 and abs(C[j, 3]) < 1e-3:
+            yh = round(float(C[j, 2] - C[j, 3]) / YH_Q) * YH_Q
+        cmd = (vx, vy, round(wz + yh, 4))
+        if prev is not None and cmd == prev[0]:
+            prev[1] += 1
+        else:
+            prev = [cmd, 1]
+            rows.append(prev)
+    segs, t0 = [], 0.0
+    for i, ((vx, vy, wz), m) in enumerate(rows):
+        segs.append(f"{'stand' if not (vx or vy or wz) else 'y%03d' % i}:{vx:g}:{vy:g}:{wz:g}:{round(m * 0.02, 2):g}")
+    yp = dict(plan)
+    yp["spec"] = ",".join(segs)
+    yp["spec_source"] = (f"robot_wz_plan 2026-11-30 night: the user's vx / vy / wz + the robot's yaw-hold wz (bag cmd_applied wz_sent - wz_user, "
+                         f"quantum {YH_Q} rad/s); the rig runs with ARCHB_YAW_HOLD=0")
+    # the check against the tab log's 0.5 Hz yaw-hold lines ("yaw-hold err=... -> wz=..."): the plan's wz at each line's time
+    import re
+    rx = re.compile(r"^(\d\d):(\d\d):(\d\d)\.(\d+) .*yaw-hold err=([+-][\d.]+) rad -> wz=([+-][\d.]+)")
+    chk = []
+    for line in open(plan["log"], errors="replace"):
+        m = rx.match(line)
+        if m:
+            tt = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) + float("0." + m.group(4)) - plan["t_switch"]
+            if 0.0 <= tt < plan["duration"]:
+                k = int(np.floor(tt / 0.02 + 1e-9))
+                acc = 0
+                for (c, mm) in rows:
+                    if acc + mm > k:
+                        chk.append((round(tt, 2), float(m.group(6)), c[2]))
+                        break
+                    acc += mm
+    d = [abs(a - b) for _, a, b in chk]
+    yp["spec_check"] = {"n_lines": len(chk), "max_abs_diff": max(d) if d else None, "n_diff_gt_0.011": int(sum(x > 0.011 for x in d)),
+                        "worst": sorted(chk, key=lambda c: -abs(c[1] - c[2]))[:5]}
+    os.makedirs(out_d, exist_ok=True)
+    json.dump(yp, open(out, "w"), indent=1)
+    return out
 
 
 def quat_x(a):
@@ -149,11 +284,13 @@ def feet_z(Q):
     return z - z.min(axis=1, keepdims=True)
 
 
-def features(t, Q, imu, Qfk, segs, t_end, excl=()):
+def features(t, Q, imu, Qfk, segs, t_end, excl=(), odo=None):
     """t[n] replay clock (0 = the policy switch), Q[n, 34] pelvis xyz + quat + the REPORTED joints, imu[n, 4] the REPORTED IMU quat,
     Qfk = the qpos the feet's FK uses (robot: the same; sim: the true one) -> {key: value}, key = group|block|phase|name.
     excl = [(start, end)] (EXCL): a moving block is cut at the window's start (its statistics end there, its stop is not scored) and
-    the trace skips the window's seconds -- for the robot AND the sim, so both sides keep the same keys."""
+    the trace skips the window's seconds -- for the robot AND the sim, so both sides keep the same keys.
+    odo = (x, y, psi) of the LEG ODOMETRY (2026-11-30 night; robot: its own Q, sim: legodo() on its reported joints + IMU) -> the J2 keys
+    odrift / oyawrate (every moving block) and straight (the lateral velocity of each straight fwd / back block)."""
     import bag_read as br
     import replay_align as ra
     import replay_fitted as rf
@@ -188,6 +325,14 @@ def features(t, Q, imu, Qfk, segs, t_end, excl=()):
         if dr is not None:
             F[f"drift|{i}|{p}|fwd"], F[f"drift|{i}|{p}|left"] = dr
             F[f"yawrate|{i}|{p}|wz"] = float(np.degrees(np.interp(be, t, psi) - np.interp(a, t, psi)) / (be - a))
+        if odo is not None:
+            ox, oy, ops = odo
+            do = rf.body_drift(t, ox, oy, ops, a, be)
+            if do is not None:
+                F[f"odrift|{i}|{p}|fwd"], F[f"odrift|{i}|{p}|left"] = do
+                F[f"oyawrate|{i}|{p}|wz"] = float(np.degrees(np.interp(be, t, ops) - np.interp(a, t, ops)) / (be - a))
+                if p in ("fwd", "back") and all(sg["vy"] == 0 and sg["wz"] == 0 for sg in segs if b0 - 1e-9 <= sg["t0"] < b1 - 1e-9):
+                    F[f"straight|{i}|{p}|left"] = do[1]
         # the gait itself (2026-11-26: a vector that matched the lean while the sim stopped stepping scored well without these)
         F[f"rate|{i}|{p}|steps"] = float(sum(np.sum(np.diff(up[k, f].astype(int)) == 1) for f in range(2)) / (be - a))    # steps per second
         F[f"lift|{i}|{p}|p90"] = float(100.0 * np.percentile(z[k].max(axis=1), 90))                                        # foot lift, cm
@@ -217,7 +362,9 @@ def robot_features(run, force=False):
     """the robot side of a run (cached): the bag's IMU + reported joints + leg odometry at 50 Hz, up to 4 s after the last command"""
     f = os.path.join(OUT, f"robot_{run}.json")
     if os.path.exists(f) and not force:
-        return json.load(open(f))
+        R0 = json.load(open(f))
+        if R0.get("v", 1) >= ROBOT_V:
+            return R0
     import bag_read as br
     import replay_robot as rr
     R = rr.load_robot(os.path.join(BAGS, "bag_" + RUNS[run][0]))
@@ -228,8 +375,9 @@ def robot_features(run, force=False):
     roll, pitch = br.lean_of(imu)
     fall = t[(t > 0) & ((np.abs(roll) > 15.0) | (np.abs(pitch) > 15.0))]
     t_end = float(min(t_cmd_end + 4.0, R["plan"]["duration"], t[-1] - 0.1, (fall[0] - 1.0) if len(fall) else np.inf))
+    odo = (Q[:, 0], Q[:, 1], np.unwrap(br.yaw_of(Q[:, 3:7])))           # the robot's position IS its leg odometry
     out = {"run": run, "stamp": RUNS[run][0], "walk": R["plan"]["walk"], "t_end": t_end, "t_fall": float(fall[0]) if len(fall) else None,
-           "cap": cap_of(run), "F": features(t, Q, imu, Q, segs, t_end, EXCL.get(run, ()))}
+           "cap": cap_of(run), "v": ROBOT_V, "F": features(t, Q, imu, Q, segs, t_end, EXCL.get(run, ()), odo)}
     os.makedirs(OUT, exist_ok=True)
     json.dump(out, open(f, "w"))
     return out
@@ -333,11 +481,43 @@ def sim_lean(d, p):
     return t, Qt, Qr, imu, roll, pitch, t_fall, rep["plan"]["segments"], info
 
 
-def sim_features(d, p, t_end, excl=()):
-    """the sim side of a replay dir, the bag score's statistics"""
+def legodo(imu, q):
+    """LEG ODOMETRY as the robot's (replay_robot.robot_state "legodo", 2026-11-30 night for the sim side of J2): pelvis attitude =
+    IMU quat x Rz(-q_torso); the lower foot (4 mm hysteresis) is the stance foot held on the floor, the base moves by minus its sole
+    centroid's displacement relative to the pelvis. imu[n, 4] the REPORTED torso IMU quat, q[n, 27] the REPORTED joints -> x, y, psi"""
+    import bag_read as br
+    import replay_robot as rr
+    quat = rr.qmul(imu, rr.qz(-q[:, 12]))
+    n = len(q)
+    zmin, cen = np.empty((n, 2)), np.empty((n, 2, 3))
+    with _kin_lock:
+        if _kin[0] is None:
+            _kin[0] = rr.Kin()
+        for k in range(n):
+            for f, (zm, c) in enumerate(_kin[0].feet(quat[k], q[k])):
+                zmin[k, f], cen[k, f] = zm, c
+    xy = np.zeros((n, 2))
+    s = int(np.argmin(zmin[0]))
+    for k in range(1, n):
+        if zmin[k, 1 - s] < zmin[k, s] - 0.004:
+            s = 1 - s
+        xy[k] = xy[k - 1] - (cen[k, s, :2] - cen[k - 1, s, :2])
+    return xy[:, 0], xy[:, 1], np.unwrap(br.yaw_of(quat))
+
+
+def sim_features(d, p, t_end, excl=(), as_robot=False):
+    """the sim side of a replay dir, the bag score's statistics. as_robot = read this sim exactly as the robot reads itself (the score's
+    floor, 2026-11-30 night): position = its leg odometry, the feet's FK on the reported joints + IMU attitude."""
     t, Qt, Qr, imu, roll, pitch, t_fall, segs, info = sim_lean(d, p)
     te = min(t_end, t[-1] - 0.05, (t_fall - 0.5) if t_fall is not None else np.inf)
-    return features(t, Qr, imu, Qt, segs, te, excl), t_fall, info
+    odo = legodo(imu, Qr[:, 7:34])
+    if as_robot:
+        import replay_robot as rr
+        Qo = Qr.copy()
+        Qo[:, 0], Qo[:, 1] = odo[0], odo[1]
+        Qo[:, 3:7] = rr.qmul(imu, rr.qz(-Qr[:, 19]))
+        return features(t, Qo, imu, Qo, segs, te, excl, odo), t_fall, info
+    return features(t, Qr, imu, Qt, segs, te, excl, odo), t_fall, info
 
 
 def sim_tab_features(d, p, Rb, excl=()):
@@ -347,15 +527,20 @@ def sim_tab_features(d, p, Rb, excl=()):
     return tab_features(t, roll, pitch, np.asarray(Rb["ti"]), segs, te, False, excl), t_fall, info
 
 
-def distance(Fr, Fs):
-    """J_run and its parts; a robot entry the sim does not have (it fell, or the replay died) costs the cap"""
+def distance(Fr, Fs, weight=None, group=None):
+    """J_run and its parts; a robot entry the sim does not have (it fell, or the replay died) costs the cap. weight / group = J's
+    (WEIGHT, GROUP) or J2's (WEIGHT2, GROUP2); a key whose group has no weight is not in that score."""
+    weight, group = weight or WEIGHT, group or GROUP
     G = {}
     for k, v in Fr.items():
         g = k.split("|")[0]
+        gg = group.get(g, g)
+        if gg not in weight:
+            continue
         e2 = CAP_E2 if k not in Fs else min(((Fs[k] - v) / SCALE[g]) ** 2, CAP_E2)
-        G.setdefault(GROUP.get(g, g), []).append(e2)
+        G.setdefault(gg, []).append(e2)
     parts = {g: float(np.mean(v)) for g, v in G.items()}
-    J = sum(WEIGHT[g] * parts[g] for g in parts) / sum(WEIGHT[g] for g in parts)
+    J = sum(weight[g] * parts[g] for g in parts) / sum(weight[g] for g in parts)
     return float(J), parts
 
 
@@ -412,19 +597,30 @@ def rig_args(p, vtag, cap, fx=1.0):
           f"--imu-rp={p['imu_roll']:.6f},{p['imu_pitch']:.6f}"]
     if p["mass_leg"] != 1.0 or p["mass_torso"] != 1.0:
         pv += ["--mass", f"legs={p['mass_leg']:.5f},torso={p['mass_torso']:.5f}"]
+    if p["foot_tor"] != STOCK["foot_tor"]:                               # 2026-11-30 night: foot yaw slip
+        pv += ["--foot-tor", f"{p['foot_tor']:.6f}"]
+    if p["sole_dmin"] > 0:                                               # 2026-11-30 night: the soft sole
+        pv += ["--sole-solimp", f"{p['sole_dmin']:.4f},0.95,{p['sole_w']:.5f},0.5,2"]
+    elif p["sole_soft"] > 0:
+        sf = min(max(p["sole_soft"], 0.0), 1.0)
+        pv += ["--sole-solimp", f"{0.9 - 0.6 * sf:.4f},0.95,{0.001 + 0.004 * sf:.5f},0.5,2"]
     gear = [p["loss_hip"] * r, p["loss_ka"] * r, p["loss_ka"] * r, p["loss_hip"] / r, p["loss_ka"] / r, p["loss_ka"] / r]
     rr_ = ["--delay", str(int(math.floor(p["delay_ms"] / 2.0 + 0.5))), "--cap", f"{cap:g}", "--gear", ",".join(f"{max(g, 0.0):.4f}" for g in gear),
            "--enc", " ".join(f"{o:.5f}" for o in enc_vec(p))]
     if p["stic_hip"] > 0 or p["stic_ka"] > 0:
         rr_ += ["--stiction", ",".join(f"{max(v, 0.0):.4f}" for v in (p["stic_hip"], p["stic_ka"], p["stic_ka"]))]
-    flex = [(i, p[k] * fx) for k, ii in (("flex_ap", (4, 10)), ("flex_ar", (5, 11)), ("flex_hr", (2, 8))) for i in ii if p[k] > 0]
+    flex = [(i, p[k] * fx) for k, ii in (("flex_ap", (4, 10)), ("flex_ar", (5, 11)), ("flex_hr", (2, 8)), ("flex_hy", (0, 6))) for i in ii if p[k] > 0]
     if flex:
         rr_ += ["--flex", ",".join(f"{i}:{k:.6f}" for i, k in flex)]
-    play = [(i, p[k] * fx) for k, ii in (("play_ap", (4, 10)), ("play_ar", (5, 11)), ("play_hr", (2, 8))) for i in ii if p[k] > 0]
+    play = [(i, p[k] * fx) for k, ii in (("play_ap", (4, 10)), ("play_ar", (5, 11)), ("play_hr", (2, 8)), ("play_hy", (0, 6))) for i in ii if p[k] > 0]
     if play:
         rr_ += ["--play", ",".join(f"{i}:{k:.6f}" for i, k in play)]
     if any(p[k] != 1.0 for k in ("gain_hip", "gain_knee", "gain_ankle")):
         rr_ += ["--gain", ",".join(f"{p[k]:.4f}" for k in ("gain_hip", "gain_knee", "gain_ankle"))]
+    # 2026-11-30 night: the damped series compliance (its own sim copy, tools/r2s_sea_build.sh); the margin replays scale its k like the flex
+    sea = [(i, p[k] * fx, p[k + "_d"], p[k + "_max"]) for k, ii in (("sea_ap", (4, 10)), ("sea_ar", (5, 11))) for i in ii if p[k] > 0]
+    if sea:
+        rr_ += ["--sea", ",".join(f"{i}:{k:.6f}:{d:.4f}:{m:.5f}" for i, k, d, m in sea)]
     return pv, rr_
 
 
@@ -448,13 +644,26 @@ class Rigs:
                     return got
             time.sleep(1.0)
 
+    @staticmethod
+    def machine_ok():
+        """2026-11-30 night: no launch while this PC has < 8 GB available or /dev/shm (FastRTPS segments) is > 85 % full"""
+        try:
+            av = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 1048576.0
+            st = os.statvfs("/dev/shm")
+            shm = 1.0 - st.f_bavail / float(st.f_blocks)
+            return av > 8.0 and shm < 0.85
+        except Exception:
+            return True
+
     def launch_turn(self):
-        """wait for this launch's turn: GAP_S after the last one, and no exam running"""
+        """wait for this launch's turn: GAP_S after the last one, no exam running, memory and /dev/shm in bounds"""
         while True:
             with self.lock:
                 if time.time() - self.last >= GAP_S:
                     if self.exam_running():
                         self.waited_exam += 5.0
+                    elif not self.machine_ok():
+                        self.waited_machine = getattr(self, "waited_machine", 0.0) + 5.0
                     else:
                         self.last = time.time()
                         return
@@ -491,6 +700,9 @@ def score_dir(run, d, p):
         else:
             Fs, t_fall, info = sim_tab_features(d, p or {}, Rb, EXCL.get(run, ()))
         o["J"], o["parts"] = distance(Rb["F"], Fs)
+        if bag:
+            o["J2"], o["parts2"] = distance(Rb["F"], Fs, WEIGHT2, GROUP2)
+            o["straight"] = {k: [Rb["F"][k], Fs.get(k)] for k in Rb["F"] if k.startswith("straight|")}
         o["_Fs"] = Fs
         o["sim_fall"], o["seq_gaps"] = t_fall, info["seq_gaps"]
         o.update(readouts(Rb["F"], Fs))
@@ -501,65 +713,109 @@ def score_dir(run, d, p):
             o["tab"] = {kk: v for kk, v in readouts(Rt["F"], Ft).items() if kk.startswith(("r_", "rmse_", "n_", "side_", "lean_"))}
     except Exception as e:                               # a replay that died: the cap on everything
         o["J"], o["parts"], o["error"] = CAP_E2, {}, repr(e)[:200]
+        o["J2"] = CAP_E2
+    et = enc_landing(d)
+    if et is not None:
+        o["enc_t"] = et
+        if et > 1e-6:
+            o["enc_late"] = et                           # the offsets landed after sim 0: not the plant's own run -> rerun it
+    yf = os.path.join(d, "yawhold.txt")
+    o["yawhold"] = open(yf).read().strip() if os.path.exists(yf) else "rig"
     return o
 
 
-def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None):
-    """one trial: the scene variant, one replay per run (in parallel on free rigs), the features, J. -> dict
+def enc_landing(d):
+    """the sim time at which the plant's encoder offsets landed (the sim log's first [ENC] line; every replay so far: 0.000, sent while
+    the lock-step sim still waits for its first command). None = no offsets sent / no line."""
+    import re
+    f = os.path.join(d, "enc_sim.log")
+    if not os.path.exists(f):
+        return None
+    for l in open(f, errors="replace"):
+        m = re.search(r"sim_t=([\d.]+)", l)
+        if m:
+            return float(m.group(1))
+    return None
+
+
+def needs_rerun(o):
+    return bool(o.get("dropped_frames")) or bool(o.get("enc_late"))
+
+
+def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None, reruns=2):
+    """one trial: the scene variant, one replay per run (in parallel on free rigs), the features, J (and J2). -> dict
     margin = (runs, fx): after a clean nominal pass, those runs are replayed with flex and play x fx; a fall or a replay that never
-    engages there adds MARGIN_PEN / len(runs) to J (res["J_nom"] keeps the nominal score)."""
+    engages there adds MARGIN_PEN / len(runs) to J (res["J_nom"] keeps the nominal score).
+    2026-11-30 night: a replay with a dropped lock-step frame or late encoder offsets is not the plant's own run: it is replayed again
+    (up to `reruns` times; res["reruns"] counts them). YAW == "robot": the robot's yaw-hold commands, the rig's own hold off."""
     vtag = "cl" + "".join(c for c in tag if c.isalnum())
     scene = None
     if p is not None:
         pv, _ = rig_args(p, vtag, 1.0)
         scene = subprocess.run([sys.executable, os.path.join(HERE, "plant_variant.py")] + pv, capture_output=True, text=True, check=True).stdout.split()[0]
-    procs = []
-    slots = rigs.reserve(len(runs))
-    for run, k in zip(runs, slots):
+    yh = ["--yawhold", "0"] if YAW == "robot" else []
+
+    def launch(run, k, rtag, fx=1.0):
         rigs.launch_turn()
-        _, ra_ = rig_args(p, vtag, cap_of(run))
-        rtag = f"cl_{tag}_{run}"
+        _, ra_ = rig_args(p, vtag, cap_of(run), fx)
         d = os.path.join(LR, rtag)
         shutil.rmtree(d, ignore_errors=True)
-        cmd = ["bash", os.path.join(HERE, "replay_run.sh"), plan_of(run)] + (["--scene", scene] if scene else []) + ra_ \
+        cmd = ["bash", os.path.join(HERE, "replay_run.sh"), plan_of(run)] + (["--scene", scene] if scene else []) + ra_ + yh \
             + (["--walk", RUNS[run][1]] if RUNS[run][1] else []) + ["--tag", rtag, "--record", "--instance", str(k)]
         lf = open(os.path.join(OUT, "launch", f"{rtag}.log"), "w")
-        procs.append((run, k, d, subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=ROOT), time.time()))
-    res = {"tag": tag, "runs": {}, "J": None}
-    for run, k, d, pr, w0 in procs:
-        rc = pr.wait()
-        rigs.release(k)
-        o = {"rc": rc, "wall": time.time() - w0, "instance": k}
-        o.update(score_dir(run, d, p))
-        res["runs"][run] = o
-        if not keep:
-            shutil.rmtree(d, ignore_errors=True)
+        return d, subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=ROOT), time.time()
+
+    res = {"tag": tag, "runs": {}, "J": None, "reruns": 0, "yaw": YAW}
+
+    def one(run):
+        """one run's replay on ONE rig taken when it starts and given back when it ends (2026-11-30 night: trials no longer hold all
+        their rigs at once, so two trials share the slots without idle rigs; nothing is held while waiting -> no lock-out); a replay
+        that is not the plant's own (dropped frame, late offsets) is replayed again, up to `reruns` times"""
+        n = 0
+        while True:
+            k = rigs.reserve(1)[0]
+            try:
+                d, pr, w0 = launch(run, k, f"cl_{tag}_{run}")
+                rc = pr.wait()
+            finally:
+                rigs.release(k)
+            o = {"rc": rc, "wall": time.time() - w0, "instance": k}
+            o.update(score_dir(run, d, p))
+            again = needs_rerun(o) and n < reruns
+            if not keep and not again:
+                shutil.rmtree(d, ignore_errors=True)
+            if not again:
+                o["reruns"] = n
+                return o
+            n += 1
+
+    with cf.ThreadPoolExecutor(len(runs)) as ex:
+        for run, o in zip(runs, ex.map(one, runs)):
+            res["runs"][run] = o
+            res["reruns"] += o["reruns"]
     res["J_nom"] = float(np.mean([o["J"] for o in res["runs"].values()]))
+    res["J2_nom"] = float(np.mean([o.get("J2", CAP_E2) for o in res["runs"].values()]))
     clean = all("error" not in o and o.get("sim_fall") is None for o in res["runs"].values())
     if margin and p is not None and clean:
         mruns, fx = margin
-        mp = []
-        for run, k in zip(mruns, rigs.reserve(len(mruns))):
-            rigs.launch_turn()
-            _, ra_ = rig_args(p, vtag, cap_of(run), fx)
-            rtag = f"cl_{tag}m_{run}"
-            d = os.path.join(LR, rtag)
-            shutil.rmtree(d, ignore_errors=True)
-            cmd = ["bash", os.path.join(HERE, "replay_run.sh"), plan_of(run)] + ["--scene", scene] + ra_ \
-                + (["--walk", RUNS[run][1]] if RUNS[run][1] else []) + ["--tag", rtag, "--record", "--instance", str(k)]
-            lf = open(os.path.join(OUT, "launch", f"{rtag}.log"), "w")
-            mp.append((run, k, d, subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=ROOT)))
-        res["margin"] = {}
-        for run, k, d, pr in mp:
-            pr.wait()
-            rigs.release(k)
+
+        def mone(run):
+            k = rigs.reserve(1)[0]
             try:
-                _, t_fall, _ = sim_features(d, p, robot_features(run)["t_end"])
-                res["margin"][run] = "ok" if t_fall is None else f"fall {t_fall:.0f}s"
+                d, pr, _ = launch(run, k, f"cl_{tag}m_{run}", fx)
+                pr.wait()
+            finally:
+                rigs.release(k)
+            try:
+                t_fall = sim_lean(d, p)[6]
+                v = "ok" if t_fall is None else f"fall {t_fall:.0f}s"
             except Exception as e:
-                res["margin"][run] = "dead " + repr(e)[:60]
+                v = "dead " + repr(e)[:60]
             if not keep:
                 shutil.rmtree(d, ignore_errors=True)
+            return v
+        with cf.ThreadPoolExecutor(len(mruns)) as ex:
+            res["margin"] = dict(zip(mruns, ex.map(mone, mruns)))
         res["margin_fail"] = sum(v != "ok" for v in res["margin"].values())
     if scene and not keep:
         for f in (scene, scene.replace("scene_", "h1_2_").replace("_desk.xml", ".xml")):
@@ -567,7 +823,10 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None):
                 os.remove(os.path.join(H12, f))
             except OSError:
                 pass
-    res["J"] = res["J_nom"] + (MARGIN_PEN * res["margin_fail"] / len(margin[0]) if res.get("margin_fail") else 0.0)
+    pen = MARGIN_PEN * res["margin_fail"] / len(margin[0]) if res.get("margin_fail") else 0.0
+    res["J"] = res["J_nom"] + pen
+    res["J2"] = res["J2_nom"] + pen
+    res["obj"] = res[SCORE]
     return res
 
 
@@ -578,10 +837,11 @@ def line_of(res):
             out.append(f"{run} FAILED {o['error'][:60]}")
             continue
         st = o.get("steps_sim"), o.get("steps_robot")
-        out.append(f"{run} J {o['J']:.2f} r {o.get('r_roll', float('nan')):+.2f} rmse {o.get('rmse_roll', float('nan')):.2f} lean {o['lean_sim']:+.2f}/{o['lean_robot']:+.2f}"
-                   f" steps {st[0]}/{st[1]}" + (f" FALL {o['sim_fall']:.0f}s" if o["sim_fall"] is not None else ""))
+        out.append(f"{run} J {o['J']:.2f}" + (f" J2 {o['J2']:.2f}" if "J2" in o else "") + f" r {o.get('r_roll', float('nan')):+.2f} rmse {o.get('rmse_roll', float('nan')):.2f} lean {o['lean_sim']:+.2f}/{o['lean_robot']:+.2f}"
+                   f" steps {st[0]}/{st[1]}" + (f" FALL {o['sim_fall']:.0f}s" if o["sim_fall"] is not None else "")
+                   + (f" DROPPED {o['dropped_frames']}" if o.get("dropped_frames") else "") + (f" ENC_LATE {o['enc_late']}" if o.get("enc_late") else ""))
     mg = f" (nominal {res['J_nom']:.3f}; margin {res['margin']})" if res.get("margin") is not None else ""
-    return f"J {res['J']:.3f}{mg} | " + " | ".join(out)
+    return f"J {res['J']:.3f}" + (f" J2 {res['J2']:.3f}" if res.get("J2") is not None else "") + f"{mg}" + (f" reruns {res['reruns']}" if res.get("reruns") else "") + " | " + " | ".join(out)
 
 
 def orphan_check(slots=SLOTS):
@@ -616,12 +876,14 @@ def robot_cmd(a):
 
 def eval_cmd(a):
     os.makedirs(os.path.join(OUT, "launch"), exist_ok=True)
-    global GAP_S, TAB_TOO
-    GAP_S, TAB_TOO = a.gap, a.tab_too
+    global GAP_S, TAB_TOO, YAW
+    GAP_S, TAB_TOO, YAW = a.gap, a.tab_too, a.yaw
     lo, hi = (int(v) for v in a.slots.split("-"))
     orphan_check(range(lo, hi + 1))
     rigs = Rigs(tuple(range(lo, hi + 1)))
     P = [(s, load_params(s)) for s in a.params.split(",")]
+    for r in a.runs.split(","):
+        plan_of(r)                                        # build the robot-wz plans once, before the threads
     with cf.ThreadPoolExecutor(len(P)) as ex:
         mg = (a.margin_runs.split(","), a.margin_x) if a.margin_runs else None
         futs = {ex.submit(evaluate, p, f"{a.tag}{i}", a.runs.split(","), rigs, a.keep, None, mg): s for i, (s, p) in enumerate(P)}
@@ -633,7 +895,7 @@ def eval_cmd(a):
             json.dump(res, open(os.path.join(OUT, f"eval_{res['tag']}.json"), "w"), indent=1)
             print(f"[{futs[f]}] {line_of(res)}", flush=True)
             for run, o in res["runs"].items():
-                print(f"    {run} [{o.get('mode')}]: parts {json.dumps({k: round(v, 2) for k, v in o.get('parts', {}).items()})} r_pitch {o.get('r_pitch')} bal sim {o.get('bal_sim')} robot {o.get('bal_robot')} wall {o['wall']:.0f} s"
+                print(f"    {run} [{o.get('mode')}]: parts {json.dumps({k: round(v, 2) for k, v in o.get('parts', {}).items()})} parts2 {json.dumps({k: round(v, 2) for k, v in o.get('parts2', {}).items()})} r_pitch {o.get('r_pitch')} bal sim {o.get('bal_sim')} robot {o.get('bal_robot')} wall {o['wall']:.0f} s"
                       + (f" | J_tab {o['J_tab']:.3f} r_tab {o['tab'].get('r_roll', float('nan')):+.2f} / {o['tab'].get('r_pitch', float('nan')):+.2f}" if "J_tab" in o else "")
                       + (f" | DROPPED FRAMES {o['dropped_frames']}" if o.get("dropped_frames") else ""))
 
@@ -652,8 +914,66 @@ def rescore_cmd(a):
             o.pop("_Fs", None)
             res["runs"][run] = o
         res["J"] = res["J_nom"] = float(np.mean([o["J"] for o in res["runs"].values()]))
+        res["J2"] = res["J2_nom"] = float(np.mean([o.get("J2", CAP_E2) for o in res["runs"].values()]))
         json.dump(res, open(os.path.join(OUT, f"eval_{a.tag}{i}_rescore.json"), "w"), indent=1)
         print(f"[{spec}] {line_of(res)}  ({', '.join(r + ' ' + o['mode'] for r, o in res['runs'].items())})", flush=True)
+
+
+def centroid_cmd(a):
+    """the CENTROID of a search's best clean trials (2026-11-30 night; the n2 / n3 practice: the single best trial is a lucky sample, the
+    mean of the top N generalises better): clean = every nominal replay without a fall and every margin replay "ok". The vector is
+    written with its encoder offsets as enc_<j>_l / _r (an (a, s) search resolved), + two nudged copies for the chance spread
+    (fric_hy +0.001 Nm, com_x +0.00002 m, as n3best's copies). -> <out>.json, <out>n1.json, <out>n2.json"""
+    import optuna
+    study = optuna.load_study(study_name=a.tag, storage=f"sqlite:///{os.path.join(OUT, f'study_{a.tag}.db')}")
+    T = []
+    for t in study.trials:
+        if t.value is None or "params_full" not in t.user_attrs:
+            continue
+        mg = t.user_attrs.get("margin") or {}
+        runs = t.user_attrs.get("runs") or {}
+        if any(v != "ok" for v in mg.values()) or any(o.get("sim_fall") is not None or "error" in o for o in runs.values()):
+            continue
+        T.append(t)
+    T.sort(key=lambda t: t.value)
+    top = T[:a.top]
+    keys = sorted(top[0].params)
+    base = dict(top[0].user_attrs["params_full"])
+    cen = {**base, **{k: float(np.mean([t.params[k] for t in top])) for k in keys}}
+    cen = {k: v for k, v in full(cen).items()}
+    note = (f"centroid of the {len(top)} best clean trials of search {a.tag} ({', '.join('t%d %.3f' % (t.number, t.value) for t in top)}); "
+            f"free: {', '.join(keys)}; written {time.strftime('%F %T')}")
+    json.dump({"params": cen, "note": note}, open(a.out + ".json", "w"), indent=1)
+    for sfx, (k, dv) in (("n1", ("fric_hy", 0.001)), ("n2", ("com_x", 0.00002))):
+        json.dump({"params": {**cen, k: cen[k] + dv}, "note": note + f"; nudged copy {sfx}: {k} {dv:+g}"}, open(a.out + sfx + ".json", "w"), indent=1)
+    print(note)
+    for k in keys:
+        v = np.array([t.params[k] for t in top])
+        print(f"{k:12s} centroid {np.mean(v):+.5f}  range {v.min():+.5f} .. {v.max():+.5f}")
+
+
+def floor_cmd(a):
+    """the score's FLOOR (2026-11-30 night): two near-identical sims against each other, one read exactly as the robot reads itself
+    (sim_features as_robot: leg odometry, FK on the reported joints) and taken as "the robot". --a / --b = replay dirs with {run} in
+    them, --pa / --pb = their parameter vectors; both directions are scored (A as the robot, then B). -> J and J2 per run and mean."""
+    pa, pb = load_params(a.pa), load_params(a.pb)
+    out = {}
+    for run in a.runs.split(","):
+        Rr = robot_features(run)
+        da, db = a.a.format(run=run), a.b.format(run=run)
+        row = {}
+        for nm, (d1, p1, d2, p2) in (("A_as_robot", (da, pa, db, pb)), ("B_as_robot", (db, pb, da, pa))):
+            Fr, tf1, _ = sim_features(d1, p1 or {}, Rr["t_end"], EXCL.get(run, ()), as_robot=True)
+            Fs, tf2, _ = sim_features(d2, p2 or {}, Rr["t_end"], EXCL.get(run, ()))
+            J, parts = distance(Fr, Fs)
+            J2, parts2 = distance(Fr, Fs, WEIGHT2, GROUP2)
+            row[nm] = {"J": J, "J2": J2, "parts": parts, "parts2": parts2, "falls": [tf1, tf2]}
+        out[run] = row
+        print(f"{run}: J {row['A_as_robot']['J']:.3f} / {row['B_as_robot']['J']:.3f}  J2 {row['A_as_robot']['J2']:.3f} / {row['B_as_robot']['J2']:.3f}  "
+              f"parts2 A {json.dumps({k: round(v, 2) for k, v in row['A_as_robot']['parts2'].items()})}", flush=True)
+    mJ = float(np.mean([r[k]["J"] for r in out.values() for k in r])); mJ2 = float(np.mean([r[k]["J2"] for r in out.values() for k in r]))
+    print(f"floor: mean J {mJ:.3f}, mean J2 {mJ2:.3f} over {len(out)} runs x 2 directions")
+    json.dump({"a": a.a, "pa": a.pa, "b": a.b, "pb": a.pb, "runs": out, "J": mJ, "J2": mJ2}, open(os.path.join(OUT, f"floor_{a.tag}.json"), "w"), indent=1)
 
 
 def search_cmd(a):
@@ -665,8 +985,16 @@ def search_cmd(a):
     runs = a.runs.split(",")
     for r in runs:
         robot_features(r)
+    global SCORE, YAW
+    SCORE, YAW = a.score, a.yaw
+    for r in runs + (a.margin_runs.split(",") if a.margin_runs else []):
+        plan_of(r)
     base = full(load_params(a.base))
     free = [k for k in (a.free.split(",") if a.free else SPACE) if k not in a.fix.split(",")]
+    for k in free:                                                      # (a, s) of an encoder pair from the base's L / R
+        if k[:2] in ("a_", "s_") and k[2:] in LEG and k not in base:
+            a_, s_ = as_from_lr(k[2:], base[f"enc_{k[2:]}_l"], base[f"enc_{k[2:]}_r"])
+            base[k] = a_ if k[0] == "a" else s_
     if "fric_hip" in free:                                              # the old single hip friction moves all three it is not split into
         for k in HIPF:
             if k not in free:
@@ -694,12 +1022,13 @@ def search_cmd(a):
     logf = open(os.path.join(OUT, f"search_{a.tag}.log"), "a")
     def say(s):
         print(s, flush=True); logf.write(s + "\n"); logf.flush()
-    say(f"## {time.strftime('%F %T')} search {a.tag}: runs {runs}, {len(free)} free parameters, base {a.base}, pop {a.pop}, sigma0 {a.sigma0}, {a.par} trials in parallel, until {a.until}")
+    say(f"## {time.strftime('%F %T')} search {a.tag}: runs {runs}, {len(free)} free parameters {free}, base {a.base}, pop {a.pop}, sigma0 {a.sigma0}, {a.par} trials in parallel, until {a.until}, objective {SCORE}, yaw {YAW}")
     best = min((t.value for t in study.trials if t.value is not None), default=np.inf)
     pending = {}
+    dead = [0]                                                          # consecutive trials whose replays ALL died (2026-11-27: /dev/shm full)
     with cf.ThreadPoolExecutor(a.par) as ex:
         while True:
-            while len(pending) < a.par and time.time() < dl and len(study.trials) < a.trials and not os.path.exists(os.path.join(OUT, f"STOP_{a.tag}")):
+            while len(pending) < a.par and time.time() < dl and len(study.trials) < a.trials and not os.path.exists(os.path.join(OUT, f"STOP_{a.tag}")) and dead[0] < 4:
                 t = study.ask(dists)
                 p = {**base, **t.params}
                 pending[ex.submit(evaluate, p, f"{a.tag}t{t.number}", runs, rigs, False, None, margin)] = (t, p)
@@ -718,13 +1047,18 @@ def search_cmd(a):
                     o.pop("_Fs", None)
                 t.set_user_attr("runs", res["runs"])
                 t.set_user_attr("J_nom", res["J_nom"]); t.set_user_attr("margin", res.get("margin"))
-                study.tell(t, res["J"])
+                t.set_user_attr("J", res["J"]); t.set_user_attr("J2", res.get("J2")); t.set_user_attr("reruns", res.get("reruns", 0))
+                t.set_user_attr("params_full", {k: float(v) for k, v in p.items()})
+                study.tell(t, res["obj"])
                 star = ""
-                if res["J"] < best:
-                    best, star = res["J"], "  <-- best"
-                    json.dump({"tag": a.tag, "trial": t.number, "J": res["J"], "best": {"params": p}, "runs": res["runs"]},
+                if res["obj"] < best:
+                    best, star = res["obj"], "  <-- best"
+                    json.dump({"tag": a.tag, "trial": t.number, "J": res["J"], "J2": res.get("J2"), "objective": SCORE, "best": {"params": p}, "runs": res["runs"]},
                               open(os.path.join(OUT, f"best_{a.tag}.json"), "w"), indent=1)
                 say(f"{time.strftime('%T')} t{t.number} {line_of(res)}{star}")
+                dead[0] = dead[0] + 1 if all("error" in o for o in res["runs"].values()) else 0
+                if dead[0] >= 4:
+                    say(f"{time.strftime('%T')} 4 trials in a row with every replay dead: no new trials (check /dev/shm, the rigs)")
     say(f"## {time.strftime('%F %T')} search {a.tag} ended: {len(study.trials)} trials, best J {best:.4f}, waited for exams ~{rigs.waited_exam:.0f} s")
 
 
@@ -845,13 +1179,15 @@ def lm_cmd(a):
 def scan_cmd(a):
     """single-knob variants of a base vector, side by side: --vars "d5:delay_ms=10;soft:contact_tc=0.04,foot_mu=0.7;..." -> J and its parts"""
     lo, hi = (int(v) for v in a.slots.split("-"))
-    global GAP_S
-    GAP_S = a.gap
+    global GAP_S, YAW
+    GAP_S, YAW = a.gap, a.yaw
     orphan_check(range(lo, hi + 1))
     os.makedirs(os.path.join(OUT, "launch"), exist_ok=True)
     rigs = Rigs(tuple(range(lo, hi + 1)))
     base = load_params(a.base)
     runs = a.runs.split(",")
+    for r in runs:
+        plan_of(r)
     V = []
     for item in filter(None, a.vars.split(";")):
         nm, kv = item.split(":")
@@ -864,11 +1200,13 @@ def scan_cmd(a):
             res = f.result()
             for o in res["runs"].values():
                 o.pop("_Fs", None)
-            out[nm] = {"J": res["J"], "params": p, "runs": res["runs"]}
+            out[nm] = {"J": res["J"], "J2": res.get("J2"), "params": p, "runs": res["runs"], "reruns": res.get("reruns", 0)}
             G = ("tilt", "sway", "drift", "posture", "stops", "trace", "gait", "rest")
             parts = {g: float(np.mean([o["parts"].get(g, CAP_E2) for o in res["runs"].values()])) for g in G}
+            p2 = {g: float(np.mean([o.get("parts2", {}).get(g, CAP_E2) for o in res["runs"].values()])) for g in ("stops", "rock", "straight", "drift")}
             st = [o.get("steps_sim") for o in res["runs"].values()]
-            print(f"{time.strftime('%T')} {nm:10s} J {res['J']:.3f} | " + " ".join(f"{g} {parts[g]:.2f}" for g in G) + " | steps sim " + " ".join(str(x[0]) + "/" + str(x[1]) if x else "-" for x in st)
+            print(f"{time.strftime('%T')} {nm:10s} J {res['J']:.3f} J2 {res.get('J2', float('nan')):.3f} | " + " ".join(f"{g} {parts[g]:.2f}" for g in G)
+                  + " | J2: " + " ".join(f"{g} {p2[g]:.2f}" for g in p2) + " | steps sim " + " ".join(str(x[0]) + "/" + str(x[1]) if x else "-" for x in st)
                   + " | rate/lift/rock sim " + " ".join(f"{np.mean([o.get(q + '_sim') or 0 for o in res['runs'].values()]):.2f}" for q in ("rate", "lift", "rock"))
                   + " robot " + " ".join(f"{np.mean([o.get(q + '_robot') or 0 for o in res['runs'].values()]):.2f}" for q in ("rate", "lift", "rock"))
                   + " | r " + " ".join(f"{o.get('r_roll', float('nan')):+.2f}" for o in res["runs"].values()) + " | falls " + str(sum(o.get("sim_fall") is not None for o in res["runs"].values())), flush=True)
@@ -900,6 +1238,7 @@ def main():
     a.add_argument("--keep", action="store_true"); a.add_argument("--slots", default="40-51"); a.add_argument("--gap", type=float, default=8.0)
     a.add_argument("--margin-runs", default=""); a.add_argument("--margin-x", type=float, default=1.3)
     a.add_argument("--tab-too", action="store_true", help="bag runs: also the tab-log score J_tab (how far it agrees with J)")
+    a.add_argument("--yaw", default="sim", choices=("sim", "robot"), help="robot: replay the robot's own yaw-hold wz, the rig's hold off (2026-11-30 night)")
     a = sp.add_parser("rescore"); a.add_argument("--params", required=True); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
     a.add_argument("--tab-too", action="store_true")
     a = sp.add_parser("search"); a.add_argument("--tag", required=True); a.add_argument("--runs", default="1125a,surg2,cover,t58")
@@ -910,15 +1249,21 @@ def main():
     a.add_argument("--pop", type=int, default=16); a.add_argument("--sigma0", type=float, default=0.12); a.add_argument("--seed", type=int, default=20261126)
     a.add_argument("--until", default="06:15"); a.add_argument("--trials", type=int, default=100000)
     a.add_argument("--slots", default="40-51", help="replay instances, first-last"); a.add_argument("--gap", type=float, default=8.0)
+    a.add_argument("--score", default="J", choices=("J", "J2"), help="the objective (J2: + straight-block drift, stops weighed up, 2026-11-30 night)")
+    a.add_argument("--yaw", default="sim", choices=("sim", "robot"))
     a = sp.add_parser("show"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8)
+    a = sp.add_parser("centroid"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8); a.add_argument("--out", required=True)
+    a = sp.add_parser("floor"); a.add_argument("--a", required=True); a.add_argument("--pa", required=True); a.add_argument("--b", required=True)
+    a.add_argument("--pb", required=True); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
     a = sp.add_parser("scan"); a.add_argument("--tag", required=True); a.add_argument("--base", required=True); a.add_argument("--vars", required=True)
     a.add_argument("--runs", default="1125a,enc02,t28w,t58"); a.add_argument("--par", type=int, default=3); a.add_argument("--slots", default="40-51"); a.add_argument("--gap", type=float, default=8.0)
+    a.add_argument("--yaw", default="sim", choices=("sim", "robot"))
     a = sp.add_parser("lm"); a.add_argument("--tag", required=True); a.add_argument("--runs", default="1125a,enc02,t28w,t58"); a.add_argument("--start", required=True)
     a.add_argument("--fix", default=""); a.add_argument("--par", type=int, default=2); a.add_argument("--h", type=float, default=0.08)
     a.add_argument("--lam", type=float, default=1.0); a.add_argument("--maxstep", type=float, default=0.25); a.add_argument("--until", default="06:15")
     a.add_argument("--slots", default="52-59"); a.add_argument("--gap", type=float, default=8.0)
     args = ap.parse_args()
-    {"robot": robot_cmd, "eval": eval_cmd, "rescore": rescore_cmd, "search": search_cmd, "show": show_cmd, "lm": lm_cmd, "scan": scan_cmd}[args.cmd](args)
+    {"robot": robot_cmd, "eval": eval_cmd, "rescore": rescore_cmd, "search": search_cmd, "show": show_cmd, "lm": lm_cmd, "scan": scan_cmd, "floor": floor_cmd, "centroid": centroid_cmd}[args.cmd](args)
 
 
 if __name__ == "__main__":

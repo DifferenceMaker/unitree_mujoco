@@ -21,3 +21,5 @@ unitree_robots/h1_2/*_cboth.xml
 unitree_robots/h1_2/*_pay[0-9][0-9]*.xml
 unitree_robots/h1_2/.*.tmp
 simulate_r2s/
+# the second real2sim sim copy with the damped series compliance (mujoco_sim/tools/r2s_sea_build.sh, 2026-11-30 night)
+simulate_r2s_sea/

@@ -52,6 +52,9 @@ def main():
     ap.add_argument("--contact-dr", type=float, default=1.0, help="foot-floor contact damping ratio (solref's second number; 1 = critically damped, the stock value)")
     ap.add_argument("--mass", default="", help="legs=S,torso=S: the mass AND inertia of the 12 leg links / of torso_link multiplied by S (the link keeps its shape)")
     ap.add_argument("--imu-rp", default="", help="R,P rad: the torso IMU's mount rotation, R_reported = R_true Rx(R) Ry(P) (the imu site turned in the torso frame)")
+    # 2026-11-30 night (tools/plant_fit_cl.py foot_tor / sole_dmin, sole_w): foot yaw slip and a soft sole; absent = the files as before
+    ap.add_argument("--foot-tor", type=float, default=None, help="foot-floor TORSIONAL friction (the friction attribute's second number, stock 0.005); needs --foot-mu")
+    ap.add_argument("--sole-solimp", default="", help="dmin,dmax,width,mid,power: solimp of the floor and both foot collision geoms (MuJoCo default 0.9,0.95,0.001,0.5,2)")
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9]+", a.tag): sys.exit("tag: letters and digits only")
     edits = {"frictionloss": parse(a.fric), "damping": parse(a.damp), "actuatorfrcrange": parse(a.effort), "armature": parse(a.armature_scale)}
@@ -101,21 +104,25 @@ def main():
         if body.count(site) != 1: sys.exit("imu site not found exactly once")
         body = body.replace(site, site[:-2] + ' quat="' + " ".join(f"{v:.9g}" for v in q) + '"/>')
     foot = r'<geom type="mesh" rgba="0.1 0.1 0.1 1" mesh="(left|right)_ankle_roll_link"/>'
-    if a.foot_mu is not None or a.contact_tc is not None:
+    tor = "0.005" if a.foot_tor is None else f"{a.foot_tor:g}"
+    sol = (" solimp=\"" + " ".join(f"{float(v):g}" for v in a.sole_solimp.split(",")) + "\"") if a.sole_solimp else ""
+    if a.sole_solimp and len(a.sole_solimp.split(",")) != 5: sys.exit("--sole-solimp needs 5 numbers")
+    if a.foot_tor is not None and a.foot_mu is None: sys.exit("--foot-tor needs --foot-mu")
+    if a.foot_mu is not None or a.contact_tc is not None or sol:
         if len(re.findall(foot, body)) != 2: sys.exit("the two foot collision geoms not found")
-        extra = (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + (f' solref="{a.contact_tc:g} {a.contact_dr:g}"' if a.contact_tc is not None else "")
+        extra = (f' friction="{a.foot_mu:g} {tor} 0.0001"' if a.foot_mu is not None else "") + (f' solref="{a.contact_tc:g} {a.contact_dr:g}"' if a.contact_tc is not None else "") + sol
         body = re.sub(foot, lambda m: m.group(0)[:-2] + extra + "/>", body)
     body = body.replace('<mujoco model="', f'<mujoco model="r2s {a.tag} ', 1)
     bname = BODY.replace(".xml", f"_r2s_{a.tag}.xml"); sname = SCENE.replace("_desk.xml", f"_r2s_{a.tag}_desk.xml")
     scene = open(os.path.join(H, SCENE)).read()
     if scene.count(f'<include file="{BODY}"') != 1: sys.exit("scene include not found")
     scene = scene.replace(f'<include file="{BODY}"', f'<include file="{bname}"')
-    if a.foot_mu is not None or a.contact_tc is not None:
+    if a.foot_mu is not None or a.contact_tc is not None or sol:
         fl = '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane" solref="0.02 1" />'
         if scene.count(fl) != 1: sys.exit("floor geom not found")
         scene = scene.replace(fl, '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane"'
                               + (f' solref="{a.contact_tc:g} {a.contact_dr:g}"' if a.contact_tc is not None else ' solref="0.02 1"')
-                              + (f' friction="{a.foot_mu:g} 0.005 0.0001"' if a.foot_mu is not None else "") + " />")
+                              + (f' friction="{a.foot_mu:g} {tor} 0.0001"' if a.foot_mu is not None else "") + sol + " />")
     for name, text in ((bname, body), (sname, scene)):
         tmp = os.path.join(H, name + f".{os.getpid()}.tmp")
         open(tmp, "w").write(text); os.replace(tmp, os.path.join(H, name))    # atomic: parallel replays may ask for the same variant
