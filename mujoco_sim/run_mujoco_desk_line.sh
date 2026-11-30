@@ -50,6 +50,11 @@
 #
 # Options: --quiet (turn off the ARCHB_DEBUG diagnostics; default ON)
 #          --no-metrics | --metrics-mode <idle_quiet|push|trainingdist>
+#          --policy-dir <dir>  stage policy.onnx + deploy.yaml from a FLAT dir (a study's end-of-training
+#                     checkpoint: aspired-isaac-lab/studies/<study>/policies/<job>__it<N>/) instead of the
+#                     milestone's; --policy still names the SAME job's milestone (its env.yaml = body + ledger)
+#          --contact <elliptic|noslip|both>  opt-in contact variant of the scene (tools/scene_contact.py, the
+#                     balance exam's floor), passed to the sim with -s; default = the scene as is (pyramidal)
 #
 # ISOLATION (both DDS planes, do not weaken — 2026-07-03 incidents #1 & #2):
 #   ROS2 plane:        ROS_DOMAIN_ID=77 + ROS_LOCALHOST_ONLY=1 (container)
@@ -88,13 +93,17 @@ DDS_LO="$SIM/tools/cyclonedds_lo.xml"
 
 # ── profile + options ────────────────────────────────────────────────────────
 PROFILE="arms"; METRICS=1; POLICY="desk_fz6"; ARM_READY=1; ARM_READY_SEC=0; ANCHOR_WANDER=0; METRICS_MODE="idle_quiet"; DEBUG=1; BODY="comx06"; BODY_EXPLICIT=0; RECORD=0; LEDGER=1
+POLICY_DIR=""; CONTACT=""
 while [[ $# -gt 0 ]]; do case "$1" in
   balance|arms|arms-demo|teleop|ref|stop|keys|lean) PROFILE="$1"; shift;;
   --mode-a) echo "NOTE: --mode-a is now the 'balance' profile"; PROFILE="balance"; shift;;
   --mode-b) echo "NOTE: --mode-b is now the 'arms' profile"; PROFILE="arms"; shift;;
   --ref)    PROFILE="ref"; shift;;
   --policy)       POLICY="$2"; shift 2;;
-  --stock)        BODY="stock"; BODY_EXPLICIT=1; shift;;   # STOCK Unitree torso CoM (x=+0.0155, y=+0.0028) —
+  --policy-dir)   POLICY_DIR="$2"; shift 2;;   # 2026-11-30: a study's end-of-training checkpoint (fleetdeck's "end" mode)
+  --contact)      CONTACT="$2"; shift 2
+                  [[ "$CONTACT" =~ ^(elliptic|noslip|both)$ ]] || { echo "unknown --contact '$CONTACT' (elliptic | noslip | both)"; exit 1; };;
+  --stock)       BODY="stock"; BODY_EXPLICIT=1; shift;;   # STOCK Unitree torso CoM (x=+0.0155, y=+0.0028) —
                                           # for policies trained WITHOUT the SYM tree, e.g. the
                                           # entire dp2b batch (see session 2026-07-28 two-urdf trap)
   --hand790)      BODY="comx06_hand790"; BODY_EXPLICIT=1; shift;;
@@ -202,20 +211,34 @@ if [[ $BODY_EXPLICIT -eq 0 && -f "$MILESTONES/$MS/params/env.yaml" ]]; then
     echo ">>> [body] WARNING: could not identify the training body from env.yaml ($(grep -o 'h1_2[a-z0-9_]*\.urdf' "$MILESTONES/$MS/params/env.yaml" | sort -u | tr '\n' ' ')) — using the comx06 DEFAULT; pass --stock explicitly if this is a dp2b-era policy"
   fi
 fi
+# --policy-dir (2026-11-30): the weights come from a FLAT dir (policy.onnx + deploy.yaml: a study's end-of-training
+# checkpoint), staged under that dir's name so MovementModule and the HUD show what really runs. The milestone named by
+# --policy stays the source of params/env.yaml (body auto-detect above, reward ledger below): it must be the SAME job, so
+# the two deploy.yaml (the obs / action contract) must be byte-identical, else refuse.
+SRC_ONNX="$MILESTONES/$MS/exported/policy.onnx"; SRC_DEPLOY="$MILESTONES/$MS/params/deploy.yaml"; SNAME="$MS"; SRC_MD="$MILESTONES/$MS/MILESTONE.md"
+if [[ -n "$POLICY_DIR" ]]; then
+  for f in policy.onnx deploy.yaml; do
+    [[ -f "$POLICY_DIR/$f" ]] || { echo "FATAL: --policy-dir $POLICY_DIR has no $f"; exit 2; }
+  done
+  cmp -s "$POLICY_DIR/deploy.yaml" "$SRC_DEPLOY" \
+    || { echo "FATAL: --policy-dir $POLICY_DIR: its deploy.yaml differs from $MS's (not the same job's contract)"; exit 2; }
+  SRC_ONNX="$POLICY_DIR/policy.onnx"; SRC_DEPLOY="$POLICY_DIR/deploy.yaml"; SNAME="$(basename "$POLICY_DIR")"; SRC_MD="$POLICY_DIR/MILESTONE.md"
+  echo ">>> [policy] --policy-dir: the weights of $SNAME ($POLICY_DIR); body + reward ledger from $MS/params/env.yaml"
+fi
 STAGE="$SIM/logs/.desk_policy_stage"
-rm -rf "$STAGE"; mkdir -p "$STAGE/$MS"
-cp "$MILESTONES/$MS/exported/policy.onnx" "$STAGE/$MS/policy.onnx"
-cp "$MILESTONES/$MS/params/deploy.yaml"   "$STAGE/$MS/deploy.yaml"
-cp "$MILESTONES/$MS/overrides.json"       "$STAGE/$MS/" 2>/dev/null || true
-cp "$MILESTONES/$MS/MILESTONE.md"         "$STAGE/$MS/" 2>/dev/null || true
-printf '%s\n' "$MS" > "$STAGE/CURRENT"
+rm -rf "$STAGE"; mkdir -p "$STAGE/$SNAME"
+cp "$SRC_ONNX"                            "$STAGE/$SNAME/policy.onnx"
+cp "$SRC_DEPLOY"                          "$STAGE/$SNAME/deploy.yaml"
+cp "$MILESTONES/$MS/overrides.json"       "$STAGE/$SNAME/" 2>/dev/null || true
+cp "$SRC_MD"                              "$STAGE/$SNAME/" 2>/dev/null || true
+printf '%s\n' "$SNAME" > "$STAGE/CURRENT"
 LEAN_TELEOP=0
-if grep -q "lean_command" "$STAGE/$MS/deploy.yaml" 2>/dev/null; then
+if grep -q "lean_command" "$STAGE/$SNAME/deploy.yaml" 2>/dev/null; then
   LEAN_TELEOP=1; rm -f "$SIM/logs/.lean_keys" "$SIM/logs/.lean_cmd"; mkfifo "$SIM/logs/.lean_keys"; echo '{"lean":0.0}' > "$SIM/logs/.lean_cmd"
   echo ">>> [lean] lean-command policy: the 'lean rad' slider in the MuJoCo Arm Cmd panel -> .lean_cmd -> lean_relay (ActionModule) -> /ActionModule/robot_lean -> MovementModule"
   echo ">>> [lean] keyboard alternative: ARCHB_LEAN_KEYS=1 bash run_mujoco_desk_line.sh ... then 'bash run_mujoco_desk_line.sh lean' in a 2nd terminal"
 fi
-echo ">>> [policy] staged $MS -> $STAGE (container sees it as MovementModule/policy/CURRENT)"
+echo ">>> [policy] staged $SNAME -> $STAGE (container sees it as MovementModule/policy/CURRENT)"
 
 if [[ -n "${MJ_SCENE:-}" && -z "${PLANT:-}" ]]; then
   echo "!!! [scene] MJ_SCENE=$MJ_SCENE is set in this shell and is IGNORED (it leaked into every later run on 2026-10-09)."
@@ -285,7 +308,8 @@ echo "   model: $XML"
 if [[ -n "${PLANT:-}" ]]; then
   echo "   !!! PLANT VARIANT ACTIVE: --plant $PLANT -> $MJ_SCENE -- NOT the body the policy trained on !!!"
 fi
-echo "   POLICY: $MS  (staged; host MovementModule/policy untouched)"
+echo "   POLICY: $SNAME  (staged; host MovementModule/policy untouched)$([[ -n "$POLICY_DIR" ]] && echo " -- weights from $POLICY_DIR, env.yaml from $MS")"
+[[ -n "$CONTACT" ]] && echo "   CONTACT: $CONTACT (opt-in scene variant; the stock rig = MuJoCo's pyramidal cone)"
 echo "   sim DDS: lo, domain $SIM_DDS_DOMAIN   |   ROS2: domain ${ARCHB_ROS_DOMAIN:-77}, localhost-only"
 echo "============================================================"
 
@@ -370,6 +394,18 @@ trap cleanup EXIT INT TERM
 
 # ── 1. MuJoCo (host) ────────────────────────────────────────────────────────
 SCENE=$(grep -oP 'robot_scene:\s*"\K[^"]+' "$MUJOCO/simulate/config.yaml" 2>/dev/null || echo "?")
+SCENE_ARG=()
+if [[ -n "$CONTACT" ]]; then
+  # --contact (2026-11-30, OPT-IN; without it nothing changes): the balance exam's contact variant of the scene chosen above.
+  # tools/scene_contact.py writes <scene>_c<mode>.xml next to it (gitignored, the same file the exam uses) and the sim gets it
+  # with -s, which overrides the yaml -- simulate/config.yaml keeps the stock scene, so the next launch without --contact is
+  # unaffected. Why: MuJoCo's default pyramidal cone lets a loaded foot creep under a steady sideways force below mu F_n
+  # (results/BALANCE_EXAM_SPEC.md section 6); elliptic = a true cone + impratio 10.
+  SC_C=$(python3 "$SIM/tools/scene_contact.py" "$SCENE" "$CONTACT") \
+    || { echo "FATAL: --contact $CONTACT: tools/scene_contact.py failed on $SCENE"; exit 2; }
+  echo ">>> [scene] CONTACT VARIANT $CONTACT: $SCENE -> $SC_C (passed to the sim with -s; simulate/config.yaml untouched)"
+  SCENE="$SC_C"; SCENE_ARG=(-s "$SC_C")
+fi
 ulimit -c unlimited 2>/dev/null   # capture a core if the sim segfaults (lands in simulate/)
 # torque cap = hardware-safety analogue (BridgeModule TAU_CAP_FRAC, default 0.6). Tested OFF once on 2026-08-28
 # for the dp6b lean ("didn't change much") and restored the same day. Override per launch: BRIDGE_TAU_CAP_FRAC=0 bash ...
@@ -386,13 +422,13 @@ fi
 if [[ "$PROFILE" == "teleop" ]]; then
   # teleop owns the terminal keys — detach the sim's stdin so its `push`
   # reader can't steal keystrokes from the teleop dispatcher.
-  ( cd "$MUJOCO/simulate" && env -u WAYLAND_DISPLAY GLFW_PLATFORM=x11 ARCHB_RECORD_FILE="$([[ ${RECORD:-0} = 1 ]] && echo "$RECORD_FILE")" ARCHB_BAND_RELEASE_FILE="$BAND_FLAG" ANCHOR_WANDER="$ANCHOR_WANDER" ARCHB_LEAN_FILE="$SIM/logs/.lean_cmd" "$MJ_BIN" -r h1_2 -i "$SIM_DDS_DOMAIN" -n lo < /dev/null ) >"$MJ_LOG" 2>&1 &
+  ( cd "$MUJOCO/simulate" && env -u WAYLAND_DISPLAY GLFW_PLATFORM=x11 ARCHB_RECORD_FILE="$([[ ${RECORD:-0} = 1 ]] && echo "$RECORD_FILE")" ARCHB_BAND_RELEASE_FILE="$BAND_FLAG" ANCHOR_WANDER="$ANCHOR_WANDER" ARCHB_LEAN_FILE="$SIM/logs/.lean_cmd" "$MJ_BIN" -r h1_2 -i "$SIM_DDS_DOMAIN" -n lo "${SCENE_ARG[@]}" < /dev/null ) >"$MJ_LOG" 2>&1 &
 else
   # env -u WAYLAND_DISPLAY: force GLFW onto X11/XWayland — the native Wayland
 # backend SEGFAULTS in libwayland-client (3x on 2026-08-21, incl. 12:11 BEFORE
 # any sim changes: kernel "segfault ... in libwayland-client.so" at identical
 # offset) AND a native-Wayland window is invisible to wmctrl/x11grab (--record).
-( cd "$MUJOCO/simulate" && env -u WAYLAND_DISPLAY GLFW_PLATFORM=x11 ARCHB_RECORD_FILE="$([[ ${RECORD:-0} = 1 ]] && echo "$RECORD_FILE")" ARCHB_BAND_RELEASE_FILE="$BAND_FLAG" ANCHOR_WANDER="$ANCHOR_WANDER" ARCHB_LEAN_FILE="$SIM/logs/.lean_cmd" "$MJ_BIN" -r h1_2 -i "$SIM_DDS_DOMAIN" -n lo ) >"$MJ_LOG" 2>&1 &
+( cd "$MUJOCO/simulate" && env -u WAYLAND_DISPLAY GLFW_PLATFORM=x11 ARCHB_RECORD_FILE="$([[ ${RECORD:-0} = 1 ]] && echo "$RECORD_FILE")" ARCHB_BAND_RELEASE_FILE="$BAND_FLAG" ANCHOR_WANDER="$ANCHOR_WANDER" ARCHB_LEAN_FILE="$SIM/logs/.lean_cmd" "$MJ_BIN" -r h1_2 -i "$SIM_DDS_DOMAIN" -n lo "${SCENE_ARG[@]}" ) >"$MJ_LOG" 2>&1 &
 fi
 MJ_PID=$!
 echo "    pid $MJ_PID, log $MJ_LOG  (disable the elastic band in the sim window for free-standing balance)"
