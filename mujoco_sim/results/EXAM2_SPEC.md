@@ -20,7 +20,7 @@ homing starts, a reset to the standing snapshot before each test, the P5 stand e
 **EXAM #4 (2026-11-30, section 18; the design of the 2026-11-30 evening decisions) = `exam.sh --exam 4`**: Exam #3 rev 3's Tests 0-5
 unchanged + Test 7 "A -> stop -> B", **Test 6 not run**, in the fitted plant n3best by default (`results/EXAM4_PLANT`; the plant's 27
 encoder offsets ride under every test, checked once at the 60 s stand), the Bridge cap 1.0; scored by `score_e4` (`meta.score.version`
-9): every base row x 0.80 + 20 points of new rows (stops, the next command, roll under vy, straight-walk drift, walking roll / pitch,
+10, Exam #4 rev 3): every base row x 0.80 + 20 points of new rows (stops, the next command, roll under vy, straight-walk drift, walking roll / pitch,
 body care) in eight qualities; nothing recorded-only; completeness checks (`meta.score.complete`). `--exam 3` is unchanged, byte for byte.
 
 Operator brief (meeting 2026-10-30): everything the exam records must count (Test 0 and the stance included); the full command band,
@@ -1221,14 +1221,19 @@ test, so P0-P5, the offset pushes, P6 / P7 and the margin pattern PM are gone wi
 and the 10 s walk (no P0 walk any more); stop_n, the lean means / spreads, Test 7's final offset and Exam #3's zero-weight rows are no
 longer in `meta.score` (they became checks, scored rows or details); the rung shares are constraints only (tracking already scores
 every rung). Scorer `meta.score.version` 9 (the first proposal's code path wrote 8; no such record exists).
+**Rev 3 (2026-11-30 late, `meta.score.version` 10)**, from the first rig runs: the roll / pitch rows measure the deviation from TRUE
+upright (the 60 s stand they were referenced to is itself rolled right in the plant world), the rest stance after a stop is compared with
+the policy's own clean 60 s stand (the nominal 0.32 m / 0 is not where any policy stands in a world with biased encoders), and Test 7's
+forward reference runs three times and is read as their median (one clean walk was a noisy reference for 7 of the 10 pairs).
 
 ### 18.1 What runs (`exam.sh --exam 4`; DET only, the rev-3 ladder)
 - **Tests 0-5 of Exam #3 rev 3, unchanged and in the same order** (handover x 3, ladders, pushes, homing x 10; Test 5 only with
   `--stumble`): the plan lines are those of the stored s6 plan `logs/exam/study_s6_2026-11-24_22-30-08/plan_s6_seed_cover.txt` minus its
   `enc` line (checked identical with `--dry-run`, 15 lines). **Test 6 is not run.** **Test 7 LAST.**
 - Plan-line switches (Aspired MM_rig `homing_commander.py` `X4`; only an Exam #4 / `--plant` plan carries them, so the robot, the replays
-  and every Exam #3 rig run as before): `s7` (the lean block per segment: roll / pitch mean + sd over the steady window and `roll_dev` /
-  `pitch_dev` = mean |angle - the 60 s stand's mean angle|), `enc_base <27>` (the plant's encoder offsets), `ab ...` (Test 7). The
+  and every Exam #3 rig run as before): `s7` (the lean block per segment: roll / pitch mean + sd over the steady window, `roll_abs` /
+  `pitch_abs` = mean |angle| of the TRUE base orientation against gravity (scored, rev 3), and `roll_dev` / `pitch_dev` = mean |angle - the
+  60 s stand's mean angle| (rev 2's, kept in the raw block)), `enc_base <27>` (the plant's encoder offsets), `ab ...` (Test 7). The
   commander's `enc_info off` / `enc_margin` stay (Exam #3 in a plant: `--exam 3 --plant` sends `enc_info off`), Exam #4 sends neither.
 - **The world**: the plant named in `results/EXAM4_PLANT` = **`results/plant_fit_cl_n3best.json`** (decision 2026-11-30: on the three
   2026-11-30 robot runs it scored closed-loop J 2.911 against H 3.064 and stock 4.417). `--plant <fit.json>` picks another fit,
@@ -1243,8 +1248,8 @@ every rung). Scorer `meta.score.version` 9 (the first proposal's code path wrote
 
 ### 18.2 Test 7 "A -> stop -> B" (the commander's kind `ab`; THE table = `tools/exam_score.py` `E4_AB_*`, sent as the plan line `ab_plan_line()`)
 The direct measure of "the next command inherits the last command's leftovers". After the ladders' clean engagement (balance settle ->
-switch to the walk), 14 items; each starts with a **reset to the standing snapshot** (`reset_at` at the item's start spot (-3, 0) and the
-robot's CURRENT heading, so MovementModule's heading hold sees no jump) and 4 s at zero command, then
+switch to the walk), 16 items; each starts with a **reset to the standing snapshot** (`reset_at` at the item's start spot (-3, 0) and the
+robot's CURRENT heading, so MovementModule's heading hold sees no jump) and 4 s at zero command (the settle), then
 - a **pair** (A -> B): A for 4 s -> **stop** (zero) 4 s -> B for 2.5 s;
 - a **clean ref** (B alone): zero 4 s ("stand") -> zero 4 s ("hold") -> B for 2.5 s -- the same B, the same time since the reset, no A.
 
@@ -1256,9 +1261,12 @@ robot's CURRENT heading, so MovementModule's heading hold sees no jump) and 4 s 
 | p04 | right | left 0.20 | | p09 | diagonal (0.30, +0.20, 0) | fwd 0.30 |
 | p05 | fwd (0.30, 0, 0) | back 0.20 | | p10 | diagonal (0.30, -0.20, 0) | fwd 0.30 |
 
-Refs rfwd (0.30, 0, 0), rback (-0.20, 0, 0), rleft (0, +0.20, 0), rright (0, -0.20, 0) run first. The speeds = the robot stop set
-(fwd 0.3 / back 0.2 / left / right 0.2 / turn +-0.4) plus the two diagonals; 6 of the 10 A's carry vy; the table is mirror-paired.
-14 x 14.5 s + 5 s = 208 s of sim. Per B segment the commander writes `ab` (50 Hz, B's first `meas` = 2.0 s): `lat_max_m` / `lat_end_m` =
+Refs rfwd (0.30, 0, 0), rback (-0.20, 0, 0), rleft (0, +0.20, 0), rright (0, -0.20, 0) run first; **the forward reference runs three
+times** (rev 3, 2026-11-30): rfwd, rfwd2, rfwd3 = the same B after a settle of 4.0 / 4.5 / 5.0 s (plan line `rfwd2=0.3,0,0@4.5`; every
+other timing unchanged), because 7 of the 10 pairs end in the forward B and one clean walk is a noisy reference (s6_seed_cover's swung
+5.1 cm and 13.5 cm off its line in two runs whose start differed by 60 ms of encoder landing): the scorer reads the per-quantity MEDIAN
+of the three. The speeds = the robot stop set (fwd 0.3 / back 0.2 / left / right 0.2 / turn +-0.4) plus the two diagonals; 6 of the 10
+A's carry vy; the table is mirror-paired. 16 x 14.5 s + 1.5 s + 5 s = 238.5 s of sim. Per B segment the commander writes `ab` (50 Hz, B's first `meas` = 2.0 s): `lat_max_m` / `lat_end_m` =
 the base's offset from the line through B's start point along B's commanded direction (the body-frame (vx, vy) turned by the heading at
 B's start; + = left), `along_m` (the distance along that direction), `yaw_change_deg`, `roll_peak_deg` = the largest |roll - the item's
 settled stand roll| (the last 50 samples of its 4 s settle), `roll_dev_deg` (its mean, a detail). A fall: the next item (its own reset);
@@ -1287,39 +1295,43 @@ ladder-top `stops` row moves to the new quality **between**; Exam #3's zero-weig
 | **between** (commands) | 11.2 | stops (the ladder tops: settle, steps, residual drift, overshoot) 4 -> 3.2 | 8.0 |
 
 **The new rows** (weights: decision 2026-11-30. Ramp ends: "decision" = given with the weights; "rig" = re-set from the n3best numbers of
-the seven robot-tested policies, 18.8, by one rule: $g$ = the row's floor -- walking rocking alone, the drift noise -- or the decided $g$;
-$b$ ~ 1.1-1.25 x the worst non-outlier value of the seven, rounded). Worked numbers = s6_seed_cover in n3best = the s7 anchor
-(`logs/exam/e4val2_plantn3best_2026-11-30_13-30-14/exam_s6_seed_cover.json`, reproduced alone with 0 differing values).
+the seven robot-tested policies by one rule: $g$ = the row's floor -- walking rocking alone, the drift noise, the clean stand's own
+repeatability -- or the decided $g$; $b$ ~ 1.15-1.25 x the worst non-outlier value of the seven, rounded; the rows whose definition
+changed in rev 3 rest on the rev-3 run, 18.8). Worked numbers = s6_seed_cover in n3best = the s7 anchor
+(`logs/exam/e4r3_plantn3best_2026-11-30_14-12-40/exam_s6_seed_cover.json`).
 
 | quality | key | w | g | b | ends from | s6_seed_cover: value -> points |
 |---|---|---|---|---|---|---|
-| stability | `walk_roll_dev_deg` | 1.0 | 0.5 | 2.5 | rig: 0.71-2.27 | 2.265 -> 0.12 |
-| stability | `walk_pitch_dev_deg` | 1.0 | 0.5 | 2.0 | rig: 0.72-1.61 | 0.715 -> 0.86 |
+| stability | `walk_roll_dev_deg` | 1.0 | 0.5 | 2.75 | rig rev 3: 1.11-2.30 | 1.105 -> 0.73 |
+| stability | `walk_pitch_dev_deg` | 1.0 | 0.5 | 2.0 | rig rev 3: 0.94-1.73 | 1.727 -> 0.18 |
 | stability | `stand_lifts_coarse` | 0.5 | 3 | 23 | decision (s6 limit -> cap) | 10 -> 0.33 |
 | stability | `wstand_lifts_coarse` | 0.5 | 9 | 29 | decision | 27 -> 0.05 |
 | stability | `stand_sway` | 0.5 | 0.020 | 0.070 | decision | 0.0176 -> 0.50 |
 | stability | `wstand_sway` | 0.5 | 0.025 | 0.075 | decision | 0.0196 -> 0.50 |
-| gait | `vy_roll_deg` | 3.0 | 0.5 | 2.5 | rig: 1.12-2.19 | 2.188 -> 0.47 |
+| gait | `vy_roll_deg` | 3.0 | 0.5 | 2.0 | rig rev 3: 0.60-1.64 | 0.726 -> 2.55 |
 | gait | `walk_drift_mm_s` | 3.0 | 10 | 200 | rig: 45-172 (all to the right) | 58.7 -> 2.23 |
 | gait | `arm_hits_walk` | 1.0 | 0 | 5 | decision (s6: 2 per hit, cap 10) | 1 -> 0.80 |
 | gait | `arm_hits` | 1.0 | 0 | 50 | decision (s6 cap) | 18 -> 0.64 |
 | between | `stop_steps_median` | 2.0 | 1 | 5 | decision | 2 -> 1.50 |
 | between | `stop_steps_max` | 0.5 | 2 | 10 | decision | 5 -> 0.31 |
-| between | `stop_stance_err_cm` | 2.0 | 2 | 8 | decision | 9.42 -> 0.00 |
-| between | `next_cmd_dev_cm` | 1.5 | 1 | 8 | rig: 3.1-6.8 (+ 20.3) | 5.20 -> 0.60 |
-| between | `next_cmd_roll_deg` | 1.0 | 0.25 | 1.5 | rig: 0.23-1.25 | 0.718 -> 0.63 |
-| between | `next_cmd_along_cm` | 0.5 | 0.5 | 4.0 | rig: 1.24-3.17 | 2.205 -> 0.26 |
-| between | `next_cmd_yaw_deg` | 0.5 | 1.0 | 5.0 | rig: 2.26-3.97 | 2.87 -> 0.27 |
+| between | `stop_stance_err_cm` | 2.0 | 2 | 10 | rig rev 3: 3.15-8.47 (against the own stand) | 3.55 -> 1.61 |
+| between | `next_cmd_dev_cm` | 1.5 | 1 | 18 | rig rev 3: 4.0-14.8 | 4.015 -> 1.23 |
+| between | `next_cmd_roll_deg` | 1.0 | 0.25 | 1.5 | rig rev 3: 0.15-1.23 | 0.148 -> 1.00 |
+| between | `next_cmd_along_cm` | 0.5 | 0.5 | 7.5 | rig rev 3: 1.17-6.19 | 1.415 -> 0.43 |
+| between | `next_cmd_yaw_deg` | 0.5 | 1.0 | 5.5 | rig rev 3: 2.33-4.40 | 2.33 -> 0.35 |
 
-s6_seed_cover: base 47.24 + new 10.05 -> **57.3** (survival 8.0, stability 15.6, tracking 6.4, gait 7.3, energy 6.2, pushes 4.9, homing 2.9,
-between 6.0). The definitions (a stop / pair / rung / stand that fell, hard-failed or was not reached after a fall counts as the worst
+s6_seed_cover: base 47.24 + new 14.95 -> **62.3** (survival 8.0, stability 15.6, tracking 6.4, gait 9.4, energy 6.2, pushes 4.9, homing 2.9,
+between 8.9). The definitions (a stop / pair / rung / stand that fell, hard-failed or was not reached after a fall counts as the worst
 value `E4_FALL`, so a fall cannot improve a mean or a median):
-- **Lean rows** (the commander's `lean` block, 50 Hz over a rung's steady window from 1.5 s; $\phi_0$, $\theta_0$ = the 60 s stand's mean
-  roll / pitch, deg, roll + = right side down, pitch + = nose down): `walk_roll_dev_deg` = the mean over the 50 vx + wz rungs of
-  $\frac{1}{n}\sum_t |\phi_t - \phi_0|$; `walk_pitch_dev_deg` = the same for pitch over all 62 rungs; `vy_roll_deg` = the roll one over the
-  6 vy rungs $|v_y| \ge 0.20$. Worked: the stand rolls $\phi_0$ = +2.55 deg; the vy rungs read 2.71, 2.40, 2.89 (vy +0.20 .. +0.30) and
-  2.33, 1.93, 0.86 (vy -0.20 .. -0.30) -> mean 2.188 -> $r = (2.5 - 2.188)/(2.5 - 0.5)$ = 0.156, x 3 = 0.47. A fallen rung = 30 deg.
-  **The reference matters in the plant world** (18.9): every policy's 60 s stand rolls right there (+0.8 .. +2.7 deg).
+- **Lean rows = deviation from TRUE upright** (rev 3). The commander's `lean` block, 50 Hz over a rung's steady window from 1.5 s, writes
+  `roll_abs` / `pitch_abs` = $\frac{1}{n}\sum_t |\phi_t|$ / $\frac{1}{n}\sum_t |\theta_t|$, $\phi$ / $\theta$ = the ZYX roll / pitch of the
+  floating base's quaternion in the sim (truth against gravity, deg; not the IMU as reported, not minus a stand). `walk_roll_dev_deg` = the
+  mean over the 50 vx + wz rungs of `roll_abs`; `walk_pitch_dev_deg` = the mean over all 62 rungs of `pitch_abs`; `vy_roll_deg` = the mean
+  over the 6 vy rungs $|v_y| \ge 0.20$ of `roll_abs`. Worked: the vy rungs read 0.62, 0.46, 0.53 (vy +0.20 .. +0.30) and 0.42, 0.63, 1.69
+  (vy -0.20 .. -0.30) -> mean 0.726 -> $r = (2.0 - 0.726)/(2.0 - 0.5)$ = 0.849, x 3 = 2.55. A fallen rung = 30 deg. **Why not the stand**
+  (rev 2): in n3best every 60 s stand rolls right, +0.5 .. +2.7 deg true (18.8), so "deviation from the stand" priced a walk as crooked as
+  its stand as upright and an upright walk from a crooked stand as rolled. No other row prices a rolled stand: the stand rows score drift,
+  yaw, lifts, the roll / pitch RATE, the feet and the knees, never the static angle; `walk_tilt` (1.6) prices the walking tilt from vertical.
 - **Stand rows** (the base keeps the fine 0 -> 3 lift ramps; these coarse ones carry s6's body-care limits): `stand_lifts_coarse` /
   `wstand_lifts_coarse` = foot lifts in the 60 s / 120 s stand; `stand_sway` / `wstand_sway` = the std of the true lateral velocity over
   that stand (m/s). Worked: 120 s stand 27 lifts -> (29 - 27)/(29 - 9) = 0.10, x 0.5 = 0.05.
@@ -1327,25 +1339,28 @@ value `E4_FALL`, so a fall cannot improve a mean or a median):
   of the ladder's vx +0.30 rung (125 samples) and the 10 s walk at 0.30 before the 120 s stand (425): ONE definition in every world (Test 6's
   P0 walk no longer exists); the sign is kept in the detail (`e4.detail.drift.vy_signed_mm_s`, + = left). Worked: (-0.0540 x 125 - 0.0601 x
   425)/550 = -0.0587 m/s -> 58.7 mm/s to the right -> (200 - 58.7)/190 = 0.744, x 3 = 2.23. On the 457 stored stock rev-3 records this
-  definition agrees with the old P0 walk's v_y: r 0.951, median |diff| 3.9 mm/s, p90 10.4 (the rung alone r 0.901, the 10 s walk alone 0.938);
-  e.g. s6_seed_cover +0.2 vs P0 -2.4, s6_t44 +3.8 vs +5.0, s6_seed_surgical -41.9 vs -45.2, lm7t_enc02_uni -66.3 vs -70.3 mm/s.
+  definition agrees with the old P0 walk's v_y: r 0.951, median |diff| 3.9 mm/s, p90 10.4 (the rung alone r 0.901, the 10 s walk alone 0.938).
 - **Arm rows**: `arm_hits_walk` = ladder + handover segments with arm self-contact (s6's `constraints.py` definition; Test 7 counts in the
   next row only); `arm_hits` = the sum of `self_contact.hits` (separate contacts > 20 N) over every block incl. Test 7. Worked: 18 -> 0.64.
 - **Stops** (the 17 of 18.5): per stop the foot lift-offs in the first $W$ = 4 s after the command drops (the 50 Hz `lift_t`) and the rest
-  stance error $e = 100\sqrt{(s - 0.32)^2 + g^2}$ cm, $s$ / $g$ = the feet's separation / fore-aft stagger (ankle_roll_link, base heading
-  frame) over 3-4 s after the drop, 0.32 = 2 x 0.16 = the training's `foot_stance_tracking` nominal stance. `stop_steps_median` /
-  `stop_steps_max` / `stop_stance_err_cm` = the median / max / median over the 17. Worked: after vx +0.80 the feet rest at $s$ 0.1916, $g$
-  +0.0156 -> $e = 100\sqrt{0.1284^2 + 0.0156^2}$ = 12.93 cm; lift-offs (ladder tops vx+ vx- vy+ vy- wz+ wz-, the 120 s stand, p01..p10)
-  5, 3, 2, 3, 0, 0, 1, 3, 3, 0, 3, 2, 1, 0, 1, 3, 2 -> median 2 (1.50 points), max 5 (0.31); stance median 9.42 cm -> 0 (all seven
-  policies rest 8.5-9.9 cm off the nominal stance in n3best, their feet 0.18-0.31 m apart against 0.32: this decided ramp is dead there, 18.9).
+  stance error **against the policy's own clean 60 s stand** (rev 3): $e = 100\sqrt{(s - s_0)^2 + (g - g_0)^2}$ cm, $s$ / $g$ = the feet's
+  separation / fore-aft stagger (ankle_roll_link, base heading frame) over 3-4 s after the drop, $s_0$ / $g_0$ = the 60 s stand's mean
+  separation / stagger in the same world ("does a stop bring the feet back to where a clean stand has them"). `stop_steps_median` /
+  `stop_steps_max` / `stop_stance_err_cm` = the median / max / median over the 17. Worked: the stand rests at $s_0$ 0.2040, $g_0$ +0.0054;
+  after vx +0.80 the feet rest at 0.1916 / +0.0156 -> $e = 100\sqrt{0.0124^2 + 0.0102^2}$ = 1.61 cm; the median of the 17 = 3.55 cm ->
+  (10 - 3.55)/8 = 0.81, x 2 = 1.61; lift-offs 5, 3, 2, 3, 0, 0, 1, 0, 2, 0, 5, 2, 1, 0, 0, 4, 2 -> median 2 (1.50), max 5 (0.31). **Why not
+  the nominal 0.32 / 0** (the training's `foot_stance_tracking` stance; rev 2): in a world with biased encoders the policy holds the stance
+  it PERCEIVES, and the true stance differs by a world-wide vector -- every clean 60 s stand in n3best is 0.20-0.25 m wide (7.5-11.7 cm off
+  0.32 before any stop), in the stock world 0.26 m; against the nominal all seven read 8.9-10.7 cm and the 2 points were dead. The
+  separation, not the stagger, carries it (stagger -0.05 .. +0.05 m).
 - **Next command** (Test 7, B's first 2 s; each the median over the 10 pairs of |pair - its clean ref|): `next_cmd_dev_cm` =
   $|100(\text{lat}_{max}^{A \to B} - \text{lat}_{max}^{ref})|$, `next_cmd_roll_deg` = $|\text{peak}^{A \to B} - \text{peak}^{ref}|$,
-  `next_cmd_along_cm` = $|100(\text{along}^{A \to B} - \text{along}^{ref})|$, `next_cmd_yaw_deg` = $|\Delta\psi^{A \to B} - \Delta\psi^{ref}|$.
-  Worked: p09 (diagonal -> fwd) lat_max 0.0379 m vs rfwd 0.135 m -> |3.79 - 13.50| = 9.71 cm; the 10 differences 3.67, 4.56, 2.93, 3.81,
-  2.04, 10.00, 9.48, 5.84, 9.71, 9.31 -> median 5.20 -> $(8 - 5.20)/7$ = 0.40, x 1.5 = 0.60. **Absolute, not signed** (changed on the rig
-  2026-11-30): the first proposal's signed pair - ref paid full points to a policy whose clean B is itself bad -- lm7t_t58w_surg's clean
-  forward B swings 32 cm off its line in 2 s, so 7 of its 10 pairs read -19 .. -29 cm (signed median -20.3 = full points; absolute 20.3 =
-  0). `lat_end_m` (the final offset) is not scored: it duplicates `lat_max_m`.
+  `next_cmd_along_cm` = $|100(\text{along}^{A \to B} - \text{along}^{ref})|$, `next_cmd_yaw_deg` = $|\Delta\psi^{A \to B} - \Delta\psi^{ref}|$;
+  **the forward reference (7 of the 10 pairs) = the per-quantity median of its three runs** (rev 3, 18.2). Worked: rfwd / rfwd2 / rfwd3
+  lat_max 0.1350 / 0.1151 / 0.1247 m -> 0.1247; p09 (diagonal -> fwd) lat_max 0.0389 -> |3.89 - 12.47| = 8.58 cm; the 10 differences 4.08,
+  2.26, 2.73, 3.95, 3.87, 7.82, 9.55, 2.70, 8.58, 9.24 -> median 4.015 -> $(18 - 4.015)/17$ = 0.82, x 1.5 = 1.23. Absolute, not signed: the
+  signed pair - ref paid full points to a policy whose clean B is itself bad (lm7t_t58w_surg's forward B swings 32-34 cm off its line in
+  2 s). `lat_end_m` (the final offset) is not scored: it duplicates `lat_max_m`.
 
 ### 18.4 Constraints (`meta.score.constraints`; feasibility, separate from the points; c <= 0 = feasible; a study picks which it enforces)
 `no_falls` (Tests 0, 1, 3 incl. the hard fails, the v4 definition), `walks_vx` / `walks_vy` / `walks_wz` (EVERY rung of the rev-3 ladder,
@@ -1363,7 +1378,7 @@ A failed check = an **incomplete record** (the instrument failed, not the policy
 its score.
 - `ladder`: the rev-3 ladder ran -- no EXTRA rung (a rig that ignored `HOMING_LADDER_TOPS`) and no absent rung that a fall does not
   explain (after a fall the commander resumes at the next half; those rungs already score 0).
-- `ab_table`: Test 7 ran exactly `E4_AB_*` (pairs, refs, timing); no Test 7 record = fails.
+- `ab_table`: Test 7 ran exactly `E4_AB_*` (pairs, refs with their settle, timing); no Test 7 record = fails.
 - `stops`: **stops read == 17** (`E4_STOPS_EXPECTED` = the ladders' 6 tops + the 120 s stand after the 10 s walk + Test 7's 10; Test 6's P0
   settle no longer exists). A stop never reached because its ladder half / Test 7 item recorded a fall (or the test ended on a fall)
   counts as read at the worst value (10 lift-offs, 30 cm); an absent stop WITHOUT such a fall = missing = incomplete.
@@ -1402,13 +1417,15 @@ The record: `meta.plant = {name, file, md5}` (stock = null), `meta.exam4.world_e
 
 ### 18.7 Versions (what a study pins)
 `meta.exam_version` **4**; `meta.exam_rev` **3** (the tests' revision = the rev-3 ladder; the same value as Exam #3 rev 3's);
-`meta.score.version` **9** (`E4_SCORE_VERSION`; Exam #3 rev 3 = 7, the first proposal's code path = 8); `meta.score.exam` 4,
-`meta.score.rev` 3 (the ladder revision, as in score_e3); `meta.score.e4.rev` = `meta.exam4.rev` **2** (`E4_REV`: the Exam #4 design
-revision, 1 = the first proposal); `meta.plant` (the world). A table change that moves a weight or a ramp end must bump
+`meta.score.version` **10** (`E4_SCORE_VERSION`; Exam #3 rev 3 = 7, the first proposal's code path = 8, Exam #4 rev 2 = 9: the anchor of
+AIL commit 4a2b064f, replaced); `meta.score.exam` 4, `meta.score.rev` 3 (the ladder revision, as in score_e3); `meta.score.e4.rev` =
+`meta.exam4.rev` **3** (`E4_REV`: the Exam #4 design revision; 1 = the first proposal, 2 = 2026-11-30 evening, 3 = 2026-11-30 late: the
+lean rows from true upright, the stance against the policy's own clean stand, the forward reference x 3); `meta.plant` (the world). A
+rev-2 record cannot be re-scored as rev 3 (no `roll_abs` / `pitch_abs`, one forward reference): re-examine it. A table change that moves a weight or a ramp end must bump
 `E4_SCORE_VERSION` (the study refuses a record of another scorer version) and re-score the anchor offline:
 `python3 tools/exam_score.py rescore-e4 <record.json> [--out <path>]`.
 
-### 18.8 Validation (2026-11-30; this PC, nothing else on the rigs; seed 1, n 10, balance p16c_sw_enc01, arm ff on, `EXAM_RESULTS_MD=0`)
+### 18.8 Validation (2026-11-30; this PC; seed 1, n 10, balance p16c_sw_enc01, arm ff on, `EXAM_RESULTS_MD=0`; rev 2 first, then rev 3)
 **Offline.** `tools/exam4_score_test.py` (synthetic records, no rig): 50 checks pass -- the eight totals sum to 100 and equal the row
 weights per quality, every base row = 0.80 x its v4 weight with the same $s$, a missing row scores 0 and is named, every completeness check
 fires (a Test 7 stop absent without a fall, another Test 7 table, an extra ladder rung, the plant world without / with wrong offsets, a
@@ -1432,7 +1449,7 @@ The plant check (18.5) in practice: observed - true vs the sim's applied offsets
 0.0000 mrad, n 2997-2998 of 3000 stand samples (the Bridge's joint sample of a frame can miss the commander's 0.2 s wait under load, as
 in Exam #3's Test 6 injection check: the check's own numbers can then differ by one sample between runs; nothing scored depends on them).
 
-**Exam #4 in n3best, the seven robot-tested policies** (run 2b = the final records; the eight parts; new rows' raw values):
+**Rev 2 (version 9) in n3best, the seven robot-tested policies** (run 2b; superseded by the rev-3 tables below):
 
 | # | policy | score | surv | stab | track | gait | energy | push | homing | between | walks vx / vy / wz (rungs) | failing constraints |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -1458,33 +1475,134 @@ in Exam #3's Test 6 injection check: the check's own numbers can then differ by 
 | next_cmd dev cm / roll deg | 5.20 / 0.718 | 20.28 / 1.25 | 6.83 / 0.231 | 5.81 / 0.867 | 4.99 / 0.436 | 6.57 / 0.614 | 3.05 / 0.497 |
 | next_cmd along cm / yaw deg | 2.21 / 2.87 | 1.54 / 3.87 | 1.24 / 3.97 | 3.17 / 2.26 | 2.81 / 3.86 | 2.09 / 3.95 | 2.71 / 2.95 |
 
-The stock world (run 4), s6_seed_cover: 68.6 (survival 8.0, stability 18.6, tracking 7.4, gait 10.9, energy 6.0, pushes 5.5, homing 4.0,
+The stock world (run 4, rev 2 table), s6_seed_cover: 68.6 (survival 8.0, stability 18.6, tracking 7.4, gait 10.9, energy 6.0, pushes 5.5, homing 4.0,
 between 8.2); drift 3.7 mm/s, vy_roll 0.881, walk roll / pitch dev 0.784 / 0.819, stops 1 / 6, stance 5.41 cm, next_cmd dev 2.31 cm.
 **Sensitivity of Test 7**: in run 2 (the offsets 60 ms late) s6_seed_cover's clean forward B swung 5.1 cm off its line, in run 2b
 13.5 cm, so `next_cmd_dev_cm` read 2.19 vs 5.20 cm (1.25 vs 0.60 points): 7 of the 10 pairs share the one rfwd reference walk; the
 exam is deterministic, but this row moves with any small change of the start state (a training seed, a lever).
 
-### 18.9 Does Exam #4 rank like the robot? (the hardware verdicts at cap 1.0; no weight tuned to them)
+**Rev 3 (2026-11-30 late)**: the lean rows from true upright, the stance against the own clean stand, the forward reference x 3 (versions
+18.7). Offline: `tools/exam4_score_test.py` 55 checks pass (+ the upright rows read `roll_abs` / `pitch_abs`, the stance against the own
+stand, a missing stand stance = not measured, the forward reference = the median of its three runs, one fallen run = the 7 pairs at the
+worst, a reference run without its settle = another table); Exam #3 byte identity again **846 records, 0 differ**.
+
+| run | command (`tools/exam.sh ...`) | wall | result |
+|---|---|---|---|
+| e3 | `--exam 3 --no-milestone --tag e4r3_e3 --parallel 1 --first-instance 7 s6_seed_cover` (MM_rig d2bc58c's commander, beside the next run) | 10 min 10 s | 64.3, **0 of 253928 values differ** from the stored s6 record |
+| r3 | `--exam 4 --no-milestone --tag e4r3 --parallel 6` + the 7 robot-tested policies + `s6_seed_cover_s2` .. `_s9` (`EXAM_TRACE=1`) | 26 min 49 s | 15 / 15 COMPLETE, cap 1.00x, offsets landed at 2.000, 0 dropped frames, 0 DET misses, no failed.txt; Tests 0-5 of the five robot policies of the first wave identical to run 2b (0 differing values in handover / ladders / pushes / homing: the commander change reaches only Test 7 and the lean block) |
+| detA / detB | s6_seed_cover alone, twice (`--tag e4r3_detA` / `e4r3_detB`, traced) | 6 min 25 s / 7 min 25 s | each COMPLETE, cap 1.00x, landed at 2.000, 0 dropped frames; A vs B, A vs r3 and B vs r3: **0 of 281767 values differ**, sim trace identical over 911246 frames, MM trace over 90872 policy steps (alone and in a 6-rig run alike) |
+
+**The data behind the three rev-3 changes** (n3best; deg / m; true orientation, + roll = right side down, + pitch = nose down):
+
+| policy | vy_roll stand-rel. -> upright | walk roll stand-rel. -> upright | walk pitch stand-rel. -> upright | 60 s stand roll / pitch | 120 s stand roll / pitch |
+|---|---|---|---|---|---|
+| s6_seed_cover | 2.188 -> 0.726 | 2.265 -> 1.105 | 0.715 -> 1.727 | +2.55 / +1.59 | +2.75 / +1.62 |
+| lm7t_t58w_surg | 1.592 -> 0.604 | 1.514 -> 1.380 | 0.817 -> 1.715 | +1.55 / +1.22 | +1.75 / +1.22 |
+| s6_seed_surgical | 1.627 -> 0.982 | 0.864 -> 1.575 | 0.759 -> 1.292 | +2.03 / +1.40 | +2.44 / +0.80 |
+| lm7t_enc02_cover | 1.244 -> 1.274 | 1.173 -> 1.808 | 1.613 -> 1.251 | +0.77 / +1.65 | +1.52 / +1.85 |
+| lm7t_enc02_uni | 1.525 -> 0.725 | 0.822 -> 1.426 | 1.224 -> 1.276 | +1.83 / +0.38 | +2.07 / +0.25 |
+| s6_t44 | 1.119 -> 1.636 | 0.710 -> 2.202 | 1.068 -> 0.938 | +2.04 / +1.22 | +2.64 / +0.13 |
+| s5_stillness_t58 | 1.708 -> 1.257 | 0.967 -> 2.297 | 0.898 -> 1.065 | +2.69 / +0.43 | +2.21 / +0.47 |
+
+| policy | 60 s stand sep / stag | stops' rest sep median [range] / stag median [range] | stance error vs nominal 0.32 / 0 | vs own stand (scored) |
+|---|---|---|---|---|
+| s6_seed_cover | 0.204 / +0.005 | 0.232 [0.192, 0.267] / -0.008 [-0.062, +0.037] | 9.23 | 3.55 |
+| lm7t_t58w_surg | 0.217 / +0.019 | 0.229 [0.192, 0.317] / -0.007 [-0.050, +0.045] | 9.38 | 4.45 |
+| s6_seed_surgical | 0.209 / +0.037 | 0.229 [0.186, 0.260] / -0.048 [-0.126, +0.024] | 10.69 | 8.47 |
+| lm7t_enc02_cover | 0.217 / +0.050 | 0.224 [0.181, 0.299] / -0.027 [-0.084, +0.055] | 9.88 | 7.73 |
+| lm7t_enc02_uni | 0.223 / +0.027 | 0.230 [0.184, 0.290] / +0.029 [-0.049, +0.084] | 9.44 | 3.15 |
+| s6_t44 | 0.252 / +0.030 | 0.239 [0.197, 0.261] / -0.009 [-0.055, +0.037] | 8.86 | 5.52 |
+| s5_stillness_t58 | 0.219 / +0.025 | 0.234 [0.205, 0.309] / -0.006 [-0.062, +0.066] | 9.67 | 4.09 |
+
+The stance offset is world-systematic and lies in the SEPARATION: the clean stand itself is 7-12 cm narrower than 0.32 (stock world:
+s6_seed_cover 0.262 m), the stops come back to within 0.01-0.03 m of it; the stagger stays small. A guess that the pitch-chain gap puts one
+foot ahead at rest is not borne out (stagger of the stands +0.005 .. +0.050 m).
+
+The forward reference's three runs (lat_max cm, settle 4.0 / 4.5 / 5.0 s; the dev ramp is 17 cm wide):
+
+| policy | lat_max | roll_peak deg | along cm | yaw change deg | median lat / spread |
+|---|---|---|---|---|---|
+| s6_seed_cover | 13.5 / 11.5 / 12.5 | 2.4 / 1.7 / 1.8 | 54.8 / 53.4 / 51.9 | -1.1 / -1.7 / -3.2 | 12.5 / 2.0 |
+| lm7t_t58w_surg | 32.0 / 32.9 / 34.4 | 2.8 / 3.3 / 3.6 | 52.0 / 51.4 / 50.5 | -7.3 / -6.4 / -6.8 | 32.9 / 2.4 |
+| s6_seed_surgical | 18.6 / 16.1 / 18.4 | 1.8 / 2.1 / 1.3 | 50.2 / 51.3 / 51.2 | -1.6 / -1.1 / -1.6 | 18.4 / 2.5 |
+| lm7t_enc02_cover | 10.3 / 30.0 / 35.0 | 2.6 / 4.0 / 4.5 | 58.7 / 53.8 / 54.6 | -1.5 / -4.1 / -6.7 | 30.0 / **24.6** |
+| lm7t_enc02_uni | 24.2 / 25.7 / 26.4 | 2.1 / 2.5 / 2.5 | 56.0 / 52.6 / 52.7 | -3.3 / -5.4 / -5.2 | 25.7 / 2.2 |
+| s6_t44 | 16.3 / 24.1 / 20.3 | 2.3 / 2.6 / 3.3 | 56.1 / 52.8 / 54.3 | 1.0 / -3.3 / -0.8 | 20.3 / 7.8 |
+| s5_stillness_t58 | 28.7 / 31.7 / 35.9 | 2.4 / 2.4 / 2.5 | 50.0 / 46.1 / 44.3 | -3.2 / -1.9 / -4.6 | 31.7 / 7.2 |
+
+Seed repeats (18.10): spreads 1.1-10.3 cm. **The reference's own spread is of the size of the dev ramp for some policies**: enc02_cover
+24.6 cm > the 17 cm ramp, five more policies 7-10 cm (about half of it); for s6_seed_cover 2.0 cm. The median of three removes one
+outlying start (enc02_cover's 10.3 cm run) but the row stays noisy at the 5-10 cm level for a policy whose forward walk from a stand
+depends on the start; the roll / along / yaw references spread 0.1-1.9 deg / 0.5-5.3 cm / 0.6-5.2 deg.
+
+**Exam #4 rev 3 in n3best, the seven robot-tested policies** (run r3, re-scored with the final table):
+
+| # | policy | score | surv | stab | track | gait | energy | push | homing | between | walks vx / vy / wz (rungs) | failing constraints |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | s6_seed_cover | **62.3** | 8.0 | 15.6 | 6.4 | 9.4 | 6.2 | 4.9 | 2.9 | 8.9 | 26 / 10 / 19 | walks_vy, walks_wz, stand_quiet, arm_hits_walk |
+| 2 | lm7t_t58w_surg | **59.7** | 8.0 | 14.8 | 6.3 | 10.2 | 6.5 | 4.7 | 2.4 | 6.8 | 24 / 10 / 17 | walks_vy, walks_wz, stand_quiet |
+| 3 | s6_seed_surgical | **55.7** | 8.0 | 15.8 | 4.4 | 8.2 | 6.3 | 4.8 | 2.7 | 5.5 | 25 / 11 / 17 | walks_wz, stand_quiet |
+| 4 | lm7t_enc02_uni | **54.7** | 8.0 | 13.9 | 5.0 | 8.8 | 5.9 | 4.2 | 0.2 | 8.7 | 26 / 9 / 14 | walks_vy, walks_wz, track_floor_vy, stand_quiet |
+| 5 | lm7t_enc02_cover | **52.2** | 8.0 | 15.7 | 4.0 | 7.3 | 6.2 | 4.4 | 1.9 | 4.7 | 26 / 10 / 16 | walks_vy, walks_wz, stand_quiet |
+| 6 | s6_t44 | **49.1** | 8.0 | 15.0 | 2.5 | 6.8 | 5.5 | 4.4 | 0.0 | 6.9 | 25 / 9 / 20 | walks_vy, walks_wz, track_floor_vy, stand_quiet |
+| 7 | s5_stillness_t58 | **45.2** | 8.0 | 13.7 | 1.8 | 6.4 | 4.8 | 4.1 | 0.2 | 6.2 | 26 / 10 / 17 | walks_vy, walks_wz, track_floor_vy, stand_quiet |
+
+| row | cover | t58w_surg | surgical | enc02_uni | enc02_cover | t44 | s5_t58 |
+|---|---|---|---|---|---|---|---|
+| walk_roll_dev_deg | 1.105 | 1.380 | 1.575 | 1.426 | 1.808 | 2.202 | 2.297 |
+| walk_pitch_dev_deg | 1.727 | 1.715 | 1.292 | 1.276 | 1.251 | 0.938 | 1.065 |
+| vy_roll_deg | 0.726 | 0.604 | 0.982 | 0.725 | 1.274 | 1.636 | 1.257 |
+| walk_drift_mm_s (all R) | 58.7 | 44.9 | 117.2 | 99.5 | 118.8 | 116.1 | 172.4 |
+| stop steps median / max | 2 / 5 | 2 / 5 | 3 / 6 | 2 / 4 | 3 / 5 | 3 / 6 | 4 / 7 |
+| stop_stance_err_cm | 3.55 | 4.45 | 8.47 | 3.15 | 7.73 | 5.52 | 4.09 |
+| next_cmd dev / roll | 4.02 / 0.148 | 12.94 / 1.230 | 7.62 / 0.938 | 4.67 / 0.624 | 14.79 / 1.147 | 4.73 / 0.612 | 8.39 / 0.488 |
+| next_cmd along / yaw | 1.42 / 2.33 | 1.17 / 3.71 | 1.33 / 4.40 | 1.95 / 4.06 | 4.18 / 3.95 | 1.50 / 2.43 | 6.19 / 4.37 |
+| stand / wstand lifts | 10 / 27 | 14 / 28 | 10 / 26 | 9 / 31 | 6 / 20 | 4 / 34 | 18 / 39 |
+| arm_hits_walk / arm_hits | 1 / 18 | 0 / 13 | 0 / 15 | 0 / 25 | 0 / 29 | 0 / 17 | 0 / 33 |
+
+### 18.9 Does Exam #4 rank like the robot? (rev 3; the hardware verdicts at cap 1.0; no weight tuned to them)
 Robot: s6_seed_cover = the best walk so far (better stops than the others but still several steps after a stop, a strong lean under
 sideways commands, one stumble from the roll); s6_seed_surgical = a close second; s6_t44 = controlled, good-looking walk but drifts to
 the RIGHT continuously; lm7t_t58w_surg = the previous best, worse walk quality than seed_cover; lm7t_enc02_cover = leans right more,
 lurches under right vy; s5_stillness_t58 = leans back, steps after the walk ends.
-- **Agrees**: seed_cover first; t58w_surg below it (by 0.5: next_cmd dev -0.60, homing -0.46, handover -0.43, next_cmd roll -0.43);
-  enc02_cover below t58w_surg (-4.3: tracking, homing, drift); s5_t58 last (-12.2: tracking vx -3.16, homing -2.71, drift 172 mm/s -1.79,
-  walk_rate). In n3best the walking roll of enc02_cover is +1.78 deg (right side down), the most of the seven, as the robot showed.
-- **Disagrees / not resolved**: seed_surgical is third (55.0) behind t58w_surg (56.8): it loses tracking (-2.0) and the drift row
-  (117 vs 59 mm/s); robot: close second. **t44 is sixth** (48.8, -8.5): its losses are homing 0 / 10 arrived (-2.87) and vy / wz / vx
-  tracking (-3.9), while the drift row does NOT single it out -- in n3best EVERY policy drifts right (45-172 mm/s; t44 116, surgical 117,
-  enc02_cover 119), so `walk_drift_mm_s` carries t44's right drift only together with the others'. t44's homing failures (all 10 time
-  out) are the plant-world consequence of its walk; on the robot it "always recovers".
-- **The roll rows invert the robot's lean complaint in n3best**: the reference is the 60 s stand's roll, and in the plant every stand rolls
-  right (+0.8 .. +2.7 deg; seed_cover +2.55). seed_cover walks almost level (vx / wz roll mean +0.30 deg) and so reads the WORST walking roll
-  (2.27) and vy roll (2.19); t44 stands +2.04 and walks +2.20 (rolled right like its stand) and reads the BEST (0.71 / 1.12). The robot's
-  "strong lean under sideways commands" for seed_cover agrees with its worst vy_roll only by this coincidence: its lean into the step
-  ((roll at vy- minus vy+) / 2) is +0.48 deg, the second smallest (t58w_surg +0.35) (enc02_cover +1.24, t44 +1.10). A study maximising these rows would push
-  the walking roll toward the stand's right lean. OPEN (a design decision, not changed here): reference the roll / pitch rows to gravity
-  (the sim's true upright) instead of the stand -- the commander's lean block would need mean |roll| / |pitch| per segment.
-- **Dead in n3best**: `stop_stance_err_cm` (2 points; ramp 2 -> 8 cm): all seven rest 8.5-9.9 cm off the nominal stance (the feet
-  0.18-0.31 m apart at rest against the nominal 0.32), so no policy scores on it. OPEN: a ramp for the plant world (e.g. 6 -> 12 cm), or a check that the plant's
-  encoder offsets do not distort the true stance the nominal is compared with.
+- **Agrees**: seed_cover first (62.3); t58w_surg below it (-2.6: next_cmd dev -0.79 and roll -0.78 points, homing -0.46, handover -0.43,
+  vx tracking -0.40); enc02_cover below t58w_surg (-7.5) and now read as leaning: its vy_roll 1.27 deg (true roll under sideways commands,
+  -1.10 points against seed_cover) and walking roll 1.81 deg are among the worst, as the robot's "leans right more, lurches under right
+  vy"; s5_t58 last (-17.1: vx tracking -3.16, homing -2.71, drift 172 mm/s -1.79, vy_roll -1.06, stop steps median 4 -1.00).
+- **Disagrees / not resolved**: seed_surgical is third (55.7, -6.6) behind t58w_surg: vx tracking -1.27, the stance after a stop 8.47 cm
+  from its own stand (-1.23), drift 117 vs 59 mm/s (-0.92); robot: a close second. t44 is sixth (49.1, -13.2): homing 0 / 10 arrived
+  (-2.87), vx / vy / wz tracking (-3.9), vy_roll 1.64 deg (-1.82) -- it walks and stands rolled right (+2.2 deg walking); its drift
+  (116 mm/s right) is priced (-0.91 against seed_cover) but every policy drifts right in n3best (45-172 mm/s), so the drift row does not
+  single it out. seed_cover's robot "strong lean under sideways commands" is NOT what the exam sees in n3best: its true roll under vy is
+  0.73 deg, among the three best (t58w_surg 0.60, enc02_uni 0.73); its lean into the step is +0.48 deg.
+- Rev 2 -> rev 3: the upright rows move seed_cover from the worst roll rows to among the best (+2.1 points on vy_roll, +0.6 on walking
+  roll), t44 and s5_t58 to the worst; the own-stand stance row now separates (3.15-8.47 cm, 0.4-1.7 points) where it gave 0 to all seven.
 - Survival counts Tests 0, 1, 3 only (the base row); a Test 7 fall costs the pair's points and `ab_no_falls`, not survival.
+
+### 18.10 The parent recipe's seed spread (rev 3, n3best; s7's noise yardstick and its walk floors)
+The anchor is seed 1 of the s6 cover recipe; the eight seed repeats `s6_seed_cover_s2_2026-11-26` .. `_s9_2026-11-26` (the vendored onnx /
+deploy.yaml byte-identical to the milestones) ran in run r3, records `logs/exam/e4r3_plantn3best_2026-11-30_14-12-40/exam_s6_seed_cover_s<k>.json`
+(the milestones were not written).
+
+| seed | score | surv | stab | track | gait | energy | push | homing | between | vx / vy / wz rungs | stand_quiet | arm_hits_walk |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 (anchor) | 62.3 | 8.0 | 15.6 | 6.4 | 9.4 | 6.2 | 4.9 | 2.9 | 8.9 | 26 / 10 / 19 | 37 | 1 |
+| 2 | 57.5 | 8.0 | 14.3 | 5.1 | 8.1 | 5.8 | 5.0 | 3.1 | 8.1 | 25 / 10 / 17 | 60 | 1 |
+| 3 | 51.7 | 8.0 | 15.7 | 2.0 | 5.2 | 6.5 | 4.8 | 1.1 | 8.4 | 24 / 10 / 18 | 5 | 1 |
+| 4 | 53.6 | 8.0 | 15.3 | 4.1 | 8.4 | 6.3 | 4.6 | 1.4 | 5.5 | 25 / 9 / 19 | 54 | 0 |
+| 5 | 55.7 | 8.0 | 14.4 | 5.3 | 8.2 | 6.4 | 4.8 | 2.0 | 6.6 | 25 / 8 / 15 | 41 | 3 |
+| 6 | 55.6 | 8.0 | 15.5 | 5.0 | 6.9 | 6.3 | 4.8 | 2.7 | 6.4 | 25 / 8 / 17 | 24 | 3 |
+| 7 | 50.1 | 8.0 | 13.4 | 3.5 | 7.9 | 5.4 | 4.1 | 1.4 | 6.4 | 24 / 9 / 17 | 62 | 0 |
+| 8 | 53.6 | 8.0 | 13.7 | 4.7 | 7.7 | 6.4 | 4.8 | 1.7 | 6.6 | 25 / 11 / 18 | 109 | 0 |
+| 9 | 51.0 | 8.0 | 13.9 | 4.9 | 7.2 | 6.3 | 5.0 | 0.6 | 5.1 | 25 / 9 / 17 | 33 | 5 |
+
+Every seed: no_falls 0, ab_no_falls 0, tilt_floor 2.13-2.90 deg (passes), COMPLETE. Over the 9 seeds (mean / sd / min-max):
+score 54.57 / 3.77 / 50.1-62.3 (the anchor is the best seed, +2.0 sd); walk_roll_dev 1.51 / 0.43 / 1.02-2.36; walk_pitch_dev 1.63 / 0.27 /
+0.96-1.88; vy_roll 1.17 / 0.37 / 0.73-1.90; walk_drift 100.7 / 33.1 / 58.7-159.5 mm/s; stop steps median 2.33 / 0.71 / 1-3, max 6.33 /
+1.22 / 5-8; stance 4.42 / 0.94 / 3.16-6.19 cm; next_cmd dev 9.40 / 5.55 / 2.18-17.29 cm, roll 0.94 / 0.46 / 0.15-1.56, along 2.39 / 1.49 /
+1.19-5.03, yaw 4.62 / 2.25 / 1.70-7.57; stand lifts 14.1 / 7.5 / 1-23, 120 s stand lifts 33.1 / 23.7 / 4-86; sways 0.02 / 0.01; arm hits
+walk 1.56 / 1.74 / 0-5, all 21.8 / 6.9 / 13-34. A two-seed mean of this recipe: score sd ~ 3.77 / sqrt(2) = 2.7.
+**Walk floors**: the floors 23 / 9 / 18 (of 26 / 12 / 24) pass 4 of 9 seeds and 6 of the 36 seed pairs (wz 18 fails five seeds). Per axis
+the 9 seeds reach vx 24-26, vy 8-11, wz 15-19. **vx >= 24/26, vy >= 8/12, wz >= 17/24** passes 8 of 9 seeds (seed 5 fails on wz 15) and
+28 of 36 pairs; with vy >= 9 it is 7 of 9 and 21 pairs. As shares for `constraints.limits`: walks_vx 0.9221, walks_vy 0.6657, walks_wz 0.7073
+(k / n - 0.001 for the record's rounding, as the s7 space does).
