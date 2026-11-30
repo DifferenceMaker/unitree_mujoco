@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""footage_camera.py -- where the operator's camera stands, read off its own footage, so the sim panels of tools/replay_video.py can be
+"""footage_camera.py -- where the footage's camera stands, read off its own footage, so the sim panels of tools/replay_video.py can be
 rendered from the SAME viewpoint (real2sim videos, 2026-11-30: "make it so the camera angles of real and sim are the same").
 
 The reference is the floor tape: the red / white octagon the robot walks in (fitted as a regular octagon; 2026-11-30: circumradius
@@ -17,10 +17,14 @@ The reference is the floor tape: the red / white octagon the robot walks in (fit
            the robot standing at two or more places, its sole contact and head top read BY EYE (full-res px; the automatic silhouette,
            --times, loses the dark torso against the dark banner). Scale (m per octagon unit) = model height / the head height the camera
            model gives; the values must agree (2026-11-30: 2.191 / 2.214 at two depths = the check of the camera model) -> camera.json
-  place    --dir cam/<run> --footage <f> --t0 <footage s of replay t0> --feet-pix "t0:x,y" --heading-deg <deg> [--scale 2.203]
-           the robot's floor pose at the video's start: the soles' midpoint by eye, the heading in the octagon frame (the robot is set
-           down facing the camera: start from the bearing robot -> camera, confirm with `overlay`; NOT the direction of a forward
-           walk, which a drifting policy bends by 10-30 deg; --t-fwd a,b does that and is only a rough check) -> "cam_robot_frame"
+  place    --dir cam/<run> --footage <f> --t0 <footage s of replay t0> --feet-pix "t0:x,y" [--heading-deg <deg>] [--scale 2.203]
+           the robot's floor pose at the video's start: the soles' midpoint by eye, and its heading in the octagon frame. Default
+           (--heading-from side, start_heading): the robot is set down inside the octagon at the side FAR from the camera, squared
+           up to that side, looking across the octagon toward the centre -> heading = the inward normal of the side nearest to the
+           feet point. Printed next to it: the bearing toward the centre (equal only on the side's midline) and toward the camera
+           (the pre-2026-11-30 rule, wrong: the camera is off the line through the centre; 2026-11-30: 18-19 deg to the robot's
+           right of the true heading). --heading-deg overrides; --t-fwd a,b (the direction of a forward walk, which a drifting
+           policy bends by 10-30 deg) is only a rough check; confirm with `overlay` (the toes) -> "cam_robot_frame"
   overlay  --dir cam/<run> --footage <f> --t <s> --feet-pix x,y --replay <dir> --replay-t <s> --headings -80,-65,-50
            the check: the sim robot outlined over the real one through the fitted camera, one crop per candidate heading
 The result, camera.json, gives the camera in the ROBOT's start frame (x forward, y left, z up, origin = the floor under the pelvis):
@@ -319,6 +323,25 @@ def cmd_overlay(a):
     print(f"feet {a.feet_pix} px -> floor ({foot[0]:+.3f}, {foot[1]:+.3f}) m; {len(tiles)} headings -> {out}")
 
 
+def wrap_pi(x):
+    return (x + math.pi) % (2 * math.pi) - math.pi
+
+
+def start_heading(p0, eye):
+    """the robot's start heading (rad, octagon frame) from where it stands, p0 = the soles' midpoint in octagon units. The robot is
+    set down at the side far from the camera, squared up to it, looking across the octagon: heading = the side's INWARD normal.
+    The side midpoints lie at OCT_PHI + pi/8 + k pi/4 (= k 45 deg); with b = the robot's bearing from the centre:
+        side = OCT_PHI + pi/8 + round((b - OCT_PHI - pi/8) / (pi/4)) pi/4,    heading = side + pi
+    Also returned: toward the centre (b + pi; = the normal only on the side's midline), toward the camera (the old rule) and how far
+    inside that side the robot stands (inradius cos(pi/8) minus p0 along the side's outward normal, octagon units)."""
+    b = math.atan2(p0[1], p0[0])
+    k0 = OCT_PHI + math.pi / 8
+    side = k0 + round((b - k0) / (math.pi / 4)) * math.pi / 4
+    return {"side": wrap_pi(side + math.pi), "centre": wrap_pi(b + math.pi),
+            "camera": math.atan2(eye[1] - p0[1], eye[0] - p0[0]),
+            "inset_u": math.cos(math.pi / 8) - (p0[0] * math.cos(side) + p0[1] * math.sin(side))}
+
+
 def cmd_place(a):
     """the robot's start pose on the floor and its heading; writes the camera in the robot's start frame (metres)"""
     from PIL import Image
@@ -342,22 +365,35 @@ def cmd_place(a):
         return np.median(np.array(vals), axis=0)
 
     p0 = feet(a.t0)
+    sh = start_heading(p0, cam["eye"])
+    dd = lambda x, y: math.degrees(wrap_pi(x - y))                        # deg from y to x, + = turned to the robot's left
+    print(f"start heading (octagon frame, deg): side normal {math.degrees(sh['side']):+.1f} (the robot {sh['inset_u'] * sc:.2f} m inside "
+          f"that side); toward the centre {math.degrees(sh['centre']):+.1f} ({dd(sh['centre'], sh['side']):+.1f} from the normal); "
+          f"toward the camera {math.degrees(sh['camera']):+.1f} ({dd(sh['camera'], sh['side']):+.1f})")
     if a.heading_deg is not None:
-        hd = math.radians(a.heading_deg)
-    else:
+        hd, rule = math.radians(a.heading_deg), "--heading-deg"
+    elif a.t_fwd:
         ta, tb = (float(x) for x in a.t_fwd.split(","))
         pa, pb = feet(ta), feet(tb)
-        hd = math.atan2(pb[1] - pa[1], pb[0] - pa[0])
+        hd, rule = math.atan2(pb[1] - pa[1], pb[0] - pa[0]), "--t-fwd"
         print(f"heading from the feet point {ta} -> {tb} s: ({pa[0]:+.3f}, {pa[1]:+.3f}) -> ({pb[0]:+.3f}, {pb[1]:+.3f}) u = "
               f"{np.linalg.norm(pb - pa) * sc:.2f} m at {math.degrees(hd):+.1f} deg")
+    else:
+        hd, rule = sh[a.heading_from], a.heading_from
     hd += math.radians(a.heading_trim)
+    prev = C.get("robot0", {}).get("heading_deg_world")
+    if prev is not None:
+        print(f"heading {math.degrees(hd):+.1f} deg ({rule}) replaces {prev:+.1f}: {dd(hd, math.radians(prev)):+.1f} deg")
     # the camera in the robot's start frame: x = the heading, y = left, z = up; origin = the feet point (metres)
     c, s = math.cos(hd), math.sin(hd)
     Rz = np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])             # world -> robot frame
     eye_r = Rz @ ((cam["eye"] - np.array([p0[0], p0[1], 0.0])) * sc)
     F, Rt, U = rot(cam["az"], cam["pitch"], cam["roll"])
     oct_r = [(Rz @ ((v - np.array([p0[0], p0[1], 0.0])) * sc)).tolist() for v in octagon()]
-    C["robot0"] = {"t0_footage": a.t0, "feet_u": p0.tolist(), "heading_deg_world": math.degrees(hd), "scale_m_per_u": sc}
+    C["robot0"] = {"t0_footage": a.t0, "feet_u": p0.tolist(), "heading_deg_world": math.degrees(hd), "heading_rule": rule,
+                   "heading_trim_deg": a.heading_trim, "side_normal_deg": math.degrees(sh["side"]),
+                   "toward_centre_deg": math.degrees(sh["centre"]), "toward_camera_deg": math.degrees(sh["camera"]),
+                   "previous_heading_deg": prev, "scale_m_per_u": sc}
     C["cam_robot_frame"] = {"eye": eye_r.tolist(), "forward": (Rz @ F).tolist(), "right": (Rz @ Rt).tolist(), "up": (Rz @ U).tolist(),
                             "fovy": fit["fovy"], "W": W, "H": H, "octagon": oct_r,
                             "note": "metres, robot start frame (x forward, y left, z up, origin = the floor under the robot at t0)"}
@@ -377,7 +413,9 @@ def main():
     s.add_argument("--model-height", type=float, default=1.70, help="the robot's head top above the floor in its stand (m; the sim model's)")
     s = sp.add_parser("place"); s.add_argument("--dir", required=True); s.add_argument("--footage", required=True); s.add_argument("--t0", type=float, required=True)
     s.add_argument("--t-fwd", default="", help="a,b: footage times before / after a forward block (the heading)")
-    s.add_argument("--heading-deg", type=float, default=None, help="the heading in the octagon frame instead of --t-fwd")
+    s.add_argument("--heading-deg", type=float, default=None, help="the heading in the octagon frame (overrides the rule)")
+    s.add_argument("--heading-from", default="side", choices=("side", "centre"),
+                   help="side (default): the inward normal of the nearest octagon side; centre: the bearing toward the centre")
     s.add_argument("--heading-trim", type=float, default=0.0, help="deg added to the heading (a check by overlay)")
     s.add_argument("--scale", type=float, default=0.0)
     s.add_argument("--feet-pix", default="", help='"t:x,y;..." the feet point read by eye at these footage times (else the silhouette)')
