@@ -682,9 +682,9 @@ def readouts(Fr, Fs):
 # 2026-12-01: the per-side terms. The sim copy's SIM_GEAR_LOSS / SIM_GEAR_STICTION / SIM_GAIN take 6 values (hips, knees, ankles of the
 # LEFT leg, then of the right) -- motor index -> group {0, 0, 0, 1, 2, 2, 3, 3, 3, 4, 5, 5} -- and SIM_FLEX one value per motor index.
 SIDE_JOINTS = {"hip": ("hip_yaw", "hip_pitch", "hip_roll"), "knee": ("knee",), "ankle": ("ankle_pitch", "ankle_roll")}
-DFLEX_IDX = {"hp": (1, 7), "kn": (3, 9), "ap": (4, 10), "ar": (5, 11), "hr": (2, 8), "hy": (0, 6)}
+DFLEX_IDX = {"hp": (1, 7), "kn": (3, 9), "ap": (4, 10), "ar": (5, 11), "hr": (2, 8), "hy": (0, 6)}        # joint -> (left, right) motor index
 EFF_LIM = {"hy": ("hip_yaw", 200.0), "hp": ("hip_pitch", 200.0), "hr": ("hip_roll", 200.0), "kn": ("knee", 300.0), "ap": ("ankle_pitch", 60.0),
-           "ar": ("ankle_roll", 40.0)}                              # the model's actuatorfrcrange (h1_2_comx06_armature_hand790.xml)        # joint -> (left, right) motor index
+           "ar": ("ankle_roll", 40.0)}                              # the model's actuatorfrcrange (h1_2_comx06_armature_hand790.xml)
 
 
 def one_sided(v6, p, pre):
