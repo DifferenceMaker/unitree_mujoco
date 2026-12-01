@@ -11,6 +11,8 @@
 #   gain error, fractions like --gear (tau x g),
 #   --sea = a DAMPED series compliance between motor and link, "<motor index>:<rad per Nm>:<damper Nm s/rad>:<stop rad>,..." (2026-11-30
 #   night; the sim copy tools/r2s_sea_build.sh builds: simulate_r2s_sea, the r2s copy + this one addition),
+#   --tspeed = a motor TORQUE-SPEED limit, "<motor index>:<tau_peak Nm>:<w_k>:<w_0 rad/s>,..." (+ --tspeed-v V, a factor on both speeds;
+#   2026-12-01 night; the sim copy tools/r2s_ts_build.sh builds: simulate_r2s_ts),
 #   --yawhold 0 = MovementModule's own yaw-hold OFF in the rig (ARCHB_YAW_HOLD=0; for a plan that carries the robot's SENT wz, 2026-11-30 night),
 #   --flex = roll the encoders do not see, growing with the load: "<motor index>:<rad per Nm>,..." (reported q = true q + k tau; same copy). Any of them (or --r2s alone) runs the rig through a PATCHED COPY of
 #   the launchers (.r2s_homing.sh / .r2s_loco_switch.sh, rebuilt from the originals on every call): the copy hands the scene to the sim
@@ -30,10 +32,10 @@ set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPOS="${REPOS:-$HOME/Projects/robot_projects/repos}"; ASPIRED_W="${ASPIRED:-$REPOS/Aspired_Robot_Project-homing}"
 PLAN="${1:-}"; [[ -f "$PLAN" ]] || { sed -n '2,13p' "$0"; exit 1; }; shift
-ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0; SCENE=""; DELAY=""; CAP=""; GEAR=""; FLEX=""; STIC=""; PLAY=""; GAIN=""; R2S=0; SEA=""; YAWHOLD=""
+ENC="zero"; WALK=""; K=20; TAG=""; START="-8 0 180"; RECORD=0; SCENE=""; DELAY=""; CAP=""; GEAR=""; FLEX=""; STIC=""; PLAY=""; GAIN=""; R2S=0; SEA=""; YAWHOLD=""; TSPEED=""; TSPEED_V=""
 while [[ $# -gt 0 ]]; do case "$1" in --enc) ENC="$2"; shift 2;; --walk) WALK="$2"; shift 2;; --instance) K="$2"; shift 2;; --tag) TAG="$2"; shift 2;;
   --start) START="$2"; shift 2;; --record) RECORD=1; shift;; --scene) SCENE="$2"; R2S=1; shift 2;; --delay) DELAY="$2"; R2S=1; shift 2;;
-  --cap) CAP="$2"; R2S=1; shift 2;; --gear) GEAR="$2"; R2S=1; shift 2;; --flex) FLEX="$2"; R2S=1; shift 2;; --stiction) STIC="$2"; R2S=1; shift 2;; --play) PLAY="$2"; R2S=1; shift 2;; --gain) GAIN="$2"; R2S=1; shift 2;; --sea) SEA="$2"; R2S=1; shift 2;; --yawhold) YAWHOLD="$2"; shift 2;; --r2s) R2S=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
+  --cap) CAP="$2"; R2S=1; shift 2;; --gear) GEAR="$2"; R2S=1; shift 2;; --flex) FLEX="$2"; R2S=1; shift 2;; --stiction) STIC="$2"; R2S=1; shift 2;; --play) PLAY="$2"; R2S=1; shift 2;; --gain) GAIN="$2"; R2S=1; shift 2;; --sea) SEA="$2"; R2S=1; shift 2;; --tspeed) TSPEED="$2"; R2S=1; shift 2;; --tspeed-v) TSPEED_V="$2"; shift 2;; --yawhold) YAWHOLD="$2"; shift 2;; --r2s) R2S=1; shift;; *) echo "unknown arg: $1"; exit 1;; esac; done
 rd() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$PLAN" "$1"; }
 WALK="${WALK:-$(rd walk)}"; BAL="$(rd balance)"; SPEC="$(rd spec)"; DUR="$(rd duration)"
 for p in "$WALK" "$BAL"; do [[ -f "$ASPIRED_W/MovementModule/policy/$p/policy.onnx" ]] || { echo "FATAL: policy '$p' is not vendored in $ASPIRED_W/MovementModule/policy (use --walk NAME)"; exit 2; }; done
@@ -51,8 +53,9 @@ if [[ $R2S -eq 1 ]]; then
   python3 "$SIM/tools/r2s_launcher.py" || exit 2
   LAUNCH=".r2s_homing.sh"
   [[ -n "$SCENE" ]] && PLANT_ENV+=(LOCOSW_SCENE="$SCENE"); [[ -n "$DELAY" ]] && PLANT_ENV+=(SIM_LOCKSTEP_ACT_DELAY_FRAMES="$DELAY"); [[ -n "$CAP" ]] && PLANT_ENV+=(BRIDGE_TAU_CAP_FRAC="$CAP")
-  if [[ -n "$GEAR$FLEX$STIC$PLAY$GAIN$SEA" ]]; then B="$SIM/../simulate_r2s/build/unitree_mujoco"; [[ -n "$SEA" ]] && B="$SIM/../simulate_r2s_sea/build/unitree_mujoco"; [[ -x "$B" ]] || { echo "FATAL: $B missing (tools/r2s_sim_build.sh / tools/r2s_sea_build.sh)"; exit 2; }; PLANT_ENV+=(R2S_MJ_BIN="$B"); [[ -n "$GEAR" ]] && PLANT_ENV+=(SIM_GEAR_LOSS="$GEAR"); [[ -n "$FLEX" ]] && PLANT_ENV+=(SIM_FLEX="$FLEX"); [[ -n "$PLAY" ]] && PLANT_ENV+=(SIM_PLAY="$PLAY"); [[ -n "$GAIN" ]] && PLANT_ENV+=(SIM_GAIN="$GAIN"); [[ -n "$STIC" ]] && PLANT_ENV+=(SIM_GEAR_STICTION="$STIC"); [[ -n "$SEA" ]] && PLANT_ENV+=(SIM_SEA="$SEA"); fi
-  echo "scene=${SCENE:-rig default} delay_frames=${DELAY:-2} tau_cap_frac=${CAP:-0.6} gear_loss=${GEAR:-none} flex=${FLEX:-none} stiction=${STIC:-none} play=${PLAY:-none} gain=${GAIN:-none}${SEA:+ sea=$SEA}${YAWHOLD:+ yawhold=$YAWHOLD}" > "$OUT/plant.txt"
+  [[ -n "$TSPEED" && -n "$SEA" ]] && { echo "FATAL: --tspeed and --sea are two different sim copies"; exit 2; }
+  if [[ -n "$GEAR$FLEX$STIC$PLAY$GAIN$SEA$TSPEED" ]]; then B="$SIM/../simulate_r2s/build/unitree_mujoco"; [[ -n "$SEA" ]] && B="$SIM/../simulate_r2s_sea/build/unitree_mujoco"; [[ -n "$TSPEED" ]] && B="$SIM/../simulate_r2s_ts/build/unitree_mujoco"; [[ -x "$B" ]] || { echo "FATAL: $B missing (tools/r2s_sim_build.sh / tools/r2s_sea_build.sh)"; exit 2; }; PLANT_ENV+=(R2S_MJ_BIN="$B"); [[ -n "$GEAR" ]] && PLANT_ENV+=(SIM_GEAR_LOSS="$GEAR"); [[ -n "$FLEX" ]] && PLANT_ENV+=(SIM_FLEX="$FLEX"); [[ -n "$PLAY" ]] && PLANT_ENV+=(SIM_PLAY="$PLAY"); [[ -n "$GAIN" ]] && PLANT_ENV+=(SIM_GAIN="$GAIN"); [[ -n "$STIC" ]] && PLANT_ENV+=(SIM_GEAR_STICTION="$STIC"); [[ -n "$SEA" ]] && PLANT_ENV+=(SIM_SEA="$SEA"); [[ -n "$TSPEED" ]] && PLANT_ENV+=(SIM_TSPEED="$TSPEED"); [[ -n "$TSPEED" && -n "$TSPEED_V" ]] && PLANT_ENV+=(SIM_TSPEED_V="$TSPEED_V"); fi
+  echo "scene=${SCENE:-rig default} delay_frames=${DELAY:-2} tau_cap_frac=${CAP:-0.6} gear_loss=${GEAR:-none} flex=${FLEX:-none} stiction=${STIC:-none} play=${PLAY:-none} gain=${GAIN:-none}${SEA:+ sea=$SEA}${TSPEED:+ tspeed=$TSPEED}${TSPEED_V:+ tspeed_v=$TSPEED_V}${YAWHOLD:+ yawhold=$YAWHOLD}" > "$OUT/plant.txt"
   echo ">>> PLANT VARIANT ACTIVE: $(cat "$OUT/plant.txt") (patched launcher copy, config.yaml untouched)"
 fi
 rm -f "$OUT/yawhold.txt"; [[ -n "$YAWHOLD" ]] && { PLANT_ENV+=(ARCHB_YAW_HOLD="$YAWHOLD"); echo "ARCHB_YAW_HOLD=$YAWHOLD" > "$OUT/yawhold.txt"; }

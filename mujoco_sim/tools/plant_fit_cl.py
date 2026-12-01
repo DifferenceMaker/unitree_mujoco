@@ -116,7 +116,12 @@ STOCK = {"fric_hip": 0.2, "fric_knee": 0.2, "fric_ankle": 0.2, "loss_hip": 0.0, 
          # deff_<j> (2026-12-01 evening, post hoc: a one-sided TORQUE LIMIT, the only threshold-like term): the actuator force range of
          # ONE leg's joint j (hy, hp, hr, kn, ap, ar) lowered to (1 - |d|) x the model's (hips 200, knee 300, ankle pitch 60 / roll 40 Nm),
          # + = left, - = right. Worked: deff_hr -0.2 -> the right hip roll saturates at 160 Nm, the left at 200.
-         **{f"deff_{j}": 0.0 for j in ("hy", "hp", "hr", "kn", "ap", "ar")}}
+         **{f"deff_{j}": 0.0 for j in ("hy", "hp", "hr", "kn", "ap", "ar")},
+         # ts_<j> / tss_<j> / ts_v (2026-12-01 night): a motor TORQUE-SPEED limit (tools/r2s_ts_build.sh, its own sim copy): the torque falls
+         # linearly from the joint's peak (EFF_LIM) at w_k = TS_KNEE w_0 to zero at the no-load speed w_0 (rad/s); ts_<j> = w_0 on ONE leg
+         # (+ = left, - = right), tss_<j> = w_0 on both legs, 0 = no limit; ts_v = a factor on every w_0 and w_k (the supply voltage).
+         # Worked: ts_ap -12 -> the right ankle pitch gives at most 60 x (12 - 9) / (12 - 6) = 30 Nm at 9 rad/s.
+         **{f"{c}_{j}": 0.0 for c in ("ts", "tss") for j in ("hr", "ar", "ap", "kn")}, "ts_v": 1.0}
 HIPF =("fric_hy", "fric_hp", "fric_hr")      # the hip friction per joint (2026-11-26 day); absent = fric_hip on all three
 
 
@@ -683,6 +688,7 @@ def readouts(Fr, Fs):
 # LEFT leg, then of the right) -- motor index -> group {0, 0, 0, 1, 2, 2, 3, 3, 3, 4, 5, 5} -- and SIM_FLEX one value per motor index.
 SIDE_JOINTS = {"hip": ("hip_yaw", "hip_pitch", "hip_roll"), "knee": ("knee",), "ankle": ("ankle_pitch", "ankle_roll")}
 DFLEX_IDX = {"hp": (1, 7), "kn": (3, 9), "ap": (4, 10), "ar": (5, 11), "hr": (2, 8), "hy": (0, 6)}        # joint -> (left, right) motor index
+TS_KNEE = 0.5                                                          # w_k / w_0 of the torque-speed limit
 EFF_LIM = {"hy": ("hip_yaw", 200.0), "hp": ("hip_pitch", 200.0), "hr": ("hip_roll", 200.0), "kn": ("knee", 300.0), "ap": ("ankle_pitch", 60.0),
            "ar": ("ankle_roll", 40.0)}                              # the model's actuatorfrcrange (h1_2_comx06_armature_hand790.xml)
 
@@ -753,6 +759,19 @@ def rig_args(p, vtag, cap, fx=1.0):
     play = [(i, p[k] * fx) for k, ii in (("play_ap", (4, 10)), ("play_ar", (5, 11)), ("play_hr", (2, 8)), ("play_hy", (0, 6))) for i in ii if p[k] > 0]
     if play:
         rr_ += ["--play", ",".join(f"{i}:{k:.6f}" for i, k in play)]
+    ts = {}                                                              # 2026-12-01 night: the torque-speed limit (its own sim copy)
+    for j in ("hr", "ar", "ap", "kn"):
+        il, ir = DFLEX_IDX[j]
+        lim = EFF_LIM[j][1]
+        if p[f"tss_{j}"] != 0:
+            ts[il] = ts[ir] = abs(p[f"tss_{j}"])
+        if p[f"ts_{j}"] != 0:
+            ts[il if p[f"ts_{j}"] > 0 else ir] = abs(p[f"ts_{j}"])
+    if ts:
+        lim_of = {i: EFF_LIM[j][1] for j in ("hr", "ar", "ap", "kn") for i in DFLEX_IDX[j]}
+        rr_ += ["--tspeed", ",".join(f"{i}:{lim_of[i]:g}:{TS_KNEE * w:.4f}:{w:.4f}" for i, w in sorted(ts.items()))]
+        if p["ts_v"] != 1.0:
+            rr_ += ["--tspeed-v", f"{p['ts_v']:.4f}"]
     if any(p[f"dgain_{g}"] != 0 for g in SIDE_JOINTS):                  # 2026-12-01: per side, gain_L = g (1 + d), gain_R = g (1 - d)
         gl = [p[f"gain_{g}"] * (1.0 + p[f"dgain_{g}"]) for g in SIDE_JOINTS] + [p[f"gain_{g}"] * (1.0 - p[f"dgain_{g}"]) for g in SIDE_JOINTS]
         rr_ += ["--gain", ",".join(f"{v:.4f}" for v in gl)]
