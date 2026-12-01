@@ -1200,6 +1200,10 @@ def search_cmd(a):
         study.enqueue_trial(x0)
         for f in filter(None, a.seeds.split(",")):
             q = full(load_params(f))
+            for k in free:                                              # 2026-12-01: a seed's (a, s) parts from its L / R, as the base's
+                if k[:2] in ("a_", "s_") and k[2:] in LEG and k not in q:
+                    a_, s_ = as_from_lr(k[2:], q[f"enc_{k[2:]}_l"], q[f"enc_{k[2:]}_r"])
+                    q[k] = a_ if k[0] == "a" else s_
             study.enqueue_trial({k: float(np.clip(q[k], *SPACE[k])) for k in free})
     hh, mm = (int(v) for v in a.until.split(":"))
     now = time.localtime()
