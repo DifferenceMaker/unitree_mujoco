@@ -112,7 +112,11 @@ STOCK = {"fric_hip": 0.2, "fric_knee": 0.2, "fric_ankle": 0.2, "loss_hip": 0.0, 
          # Worked: dflex_kn +0.0005 rad/Nm, a stance knee carrying 80 Nm -> the LEFT knee sits 0.04 rad (2.3 deg) more bent than its
          # encoder says, the right one as before; double the load (faster walking), double the unseen bend.
          **{f"dflex_{j}": 0.0 for j in ("hp", "kn", "ap", "ar", "hr", "hy")},
-         **{f"{c}_{g}": 0.0 for c in ("dloss", "dstic", "ddamp", "dgain") for g in ("hip", "knee", "ankle")}}
+         **{f"{c}_{g}": 0.0 for c in ("dloss", "dstic", "ddamp", "dgain") for g in ("hip", "knee", "ankle")},
+         # deff_<j> (2026-12-01 evening, post hoc: a one-sided TORQUE LIMIT, the only threshold-like term): the actuator force range of
+         # ONE leg's joint j (hy, hp, hr, kn, ap, ar) lowered to (1 - |d|) x the model's (hips 200, knee 300, ankle pitch 60 / roll 40 Nm),
+         # + = left, - = right. Worked: deff_hr -0.2 -> the right hip roll saturates at 160 Nm, the left at 200.
+         **{f"deff_{j}": 0.0 for j in ("hy", "hp", "hr", "kn", "ap", "ar")}}
 HIPF =("fric_hy", "fric_hp", "fric_hr")      # the hip friction per joint (2026-11-26 day); absent = fric_hip on all three
 
 
@@ -140,6 +144,7 @@ SPACE = {"fric_hip": (0.0, 8.0), "loss_hip": (0.0, 0.3), "loss_ka": (0.0, 0.3), 
          **{f"{c}_{j}": (-0.06, 0.06) for j in ("hy", "hp", "hr", "kn", "ar") for c in ("a", "s")}, "a_ap": (-0.10, 0.10), "s_ap": (-0.10, 0.10),
          # 2026-12-01: the per-side terms (signed: + = left leg, - = right leg; see STOCK)
          "dflex_hp": (-0.002, 0.002), "dflex_kn": (-0.002, 0.002), "dflex_ap": (-0.004, 0.004), "dflex_ar": (-0.008, 0.008), "dflex_hr": (-0.002, 0.002), "dflex_hy": (-0.004, 0.004),
+         **{f"deff_{j}": (-0.5, 0.5) for j in ("hy", "hp", "hr", "kn", "ap", "ar")},
          **{f"dloss_{g}": (-0.3, 0.3) for g in ("hip", "knee", "ankle")}, **{f"dstic_{g}": (-0.4, 0.4) for g in ("hip", "knee", "ankle")},
          **{f"ddamp_{g}": (-5.0, 5.0) for g in ("hip", "knee", "ankle")}, **{f"dgain_{g}": (-0.25, 0.25) for g in ("hip", "knee", "ankle")}}
 
@@ -677,7 +682,9 @@ def readouts(Fr, Fs):
 # 2026-12-01: the per-side terms. The sim copy's SIM_GEAR_LOSS / SIM_GEAR_STICTION / SIM_GAIN take 6 values (hips, knees, ankles of the
 # LEFT leg, then of the right) -- motor index -> group {0, 0, 0, 1, 2, 2, 3, 3, 3, 4, 5, 5} -- and SIM_FLEX one value per motor index.
 SIDE_JOINTS = {"hip": ("hip_yaw", "hip_pitch", "hip_roll"), "knee": ("knee",), "ankle": ("ankle_pitch", "ankle_roll")}
-DFLEX_IDX = {"hp": (1, 7), "kn": (3, 9), "ap": (4, 10), "ar": (5, 11), "hr": (2, 8), "hy": (0, 6)}        # joint -> (left, right) motor index
+DFLEX_IDX = {"hp": (1, 7), "kn": (3, 9), "ap": (4, 10), "ar": (5, 11), "hr": (2, 8), "hy": (0, 6)}
+EFF_LIM = {"hy": ("hip_yaw", 200.0), "hp": ("hip_pitch", 200.0), "hr": ("hip_roll", 200.0), "kn": ("knee", 300.0), "ap": ("ankle_pitch", 60.0),
+           "ar": ("ankle_roll", 40.0)}                              # the model's actuatorfrcrange (h1_2_comx06_armature_hand790.xml)        # joint -> (left, right) motor index
 
 
 def one_sided(v6, p, pre):
@@ -709,6 +716,10 @@ def rig_args(p, vtag, cap, fx=1.0):
     pv = [vtag, "--fric", ",".join(fric), "--damp", damp, "--armature-scale", f"legs={p['arm_scale']:.4f}",
           f"--torso-com={p['com_x']:.5f},{p['com_y']:.5f}", "--foot-mu", f"{p['foot_mu']:.4f}", "--contact-tc", f"{p['contact_tc']:.5f}", "--contact-dr", f"{p['contact_dr']:.4f}",
           f"--imu-rp={p['imu_roll']:.6f},{p['imu_pitch']:.6f}"]
+    eff = [(f"{'left' if p[f'deff_{j}'] > 0 else 'right'}_{nm}", lim * (1.0 - min(abs(p[f"deff_{j}"]), 0.95))) for j, (nm, lim) in EFF_LIM.items()
+           if p[f"deff_{j}"] != 0]                                     # 2026-12-01 evening: the one-sided torque limit (deff_<j>)
+    if eff:
+        pv += ["--effort", ",".join(f"{n}={v:.2f}" for n, v in eff)]
     if p["mass_leg"] != 1.0 or p["mass_torso"] != 1.0:
         pv += ["--mass", f"legs={p['mass_leg']:.5f},torso={p['mass_torso']:.5f}"]
     if p["foot_tor"] != STOCK["foot_tor"]:                               # 2026-11-30 night: foot yaw slip
