@@ -21,7 +21,13 @@ Record layouts (the stack, branch MM):
   /MovementModule/cmd_applied  50 Hz while engaged, [vx, vy, wz_sent (after the yaw-hold), wz_user, stamp_ms100]
   /MovementModule/policy_active  the active policy's name, published on change: the 2nd message = the POLICY SWITCH
   /dog_odom                    nav_msgs/Odometry, ~500 Hz: Unitree's own base pose / velocity estimate (frame odom -> robot_center)
-Every other Float32MultiArray topic is kept as f32/<topic> (t + rows, NaN-padded to the widest message).
+  /lio_sam_ros2/mapping/re_location_odometry   nav_msgs/Odometry, ~25 Hz (2026-12-01): the localiser's pose of the robot in the saved
+                               map -> odo/<topic>_t / _pos / _quat / ... (every Odometry topic other than /dog_odom gets its own keys;
+                               until VERSION 2 a second Odometry topic overwrote odom_*); localiser(B) -> t, x, y, yaw
+  /DecisionModule/homing_status  String "phase=..,ws=..,d_work=..,along=..,lat=..,dyaw_deg=..,reason=.." -> homing_status(B)
+Every other Float32MultiArray topic is kept as f32/<topic> (t + rows, NaN-padded to the widest message), every String as str/<topic>.
+Pairing a bag with its tab folder (tab_dir_of / bag_dir_of): the same stamp, or -- since 2026-12-01 the Bag tab starts ~10 s after
+the session's tab folder (tabs 141038 / bag 141048) -- the same date and name with the bag 0..60 s after the tabs.
 
 The lean, as MovementModule's LEAN line (main.py: projected gravity g_b = R^T (0, 0, -1) from the IMU quaternion):
     pitch = asin(g_b,x),  roll = asin(-g_b,y)      (deg; pitch + = forward, roll + = right side down)
@@ -46,8 +52,10 @@ CMD = "/MovementModule/cmd_applied"
 CMDVEL = "/MovementModule/cmd_vel"
 PACT = "/MovementModule/policy_active"
 ODOM = "/dog_odom"
+LOC = "/lio_sam_ros2/mapping/re_location_odometry"
+HSTAT = "/DecisionModule/homing_status"
 NPZ = "bag_read.npz"
-VERSION = 1
+VERSION = 2          # 2 (2026-12-01): every Odometry topic other than /dog_odom under odo/<topic>_* (a cache of version 1 is re-decoded)
 
 
 # ── CDR (little-endian, XCDR1 plain): alignment counts from the payload start, after the 4-byte encapsulation header ─────────────
@@ -169,8 +177,9 @@ def read_bag(bag):
             out[key + "_t"], out[key], out[key + "_w"] = ts, M, w
         elif typ == "nav_msgs/msg/Odometry":
             D = [dec_odom(m[1]) for m in msgs]
-            out.update(odom_t=ts, odom_stamp=np.array([d[0] for d in D]), odom_pos=np.stack([d[1] for d in D]),
-                       odom_quat=np.stack([d[2] for d in D]), odom_lin=np.stack([d[3] for d in D]), odom_ang=np.stack([d[4] for d in D]))
+            p = "odom" if name == ODOM else "odo" + name      # /dog_odom keeps its keys; any other Odometry topic its own
+            out.update({p + "_t": ts, p + "_stamp": np.array([d[0] for d in D]), p + "_pos": np.stack([d[1] for d in D]),
+                        p + "_quat": np.stack([d[2] for d in D]), p + "_lin": np.stack([d[3] for d in D]), p + "_ang": np.stack([d[4] for d in D])})
         elif typ == "std_msgs/msg/String":
             out["str" + name + "_t"] = ts
             out["str" + name] = np.array([dec_string(m[1]) for m in msgs])
@@ -234,13 +243,74 @@ SWITCH = re.compile(r"\] POLICY SWITCH: (\S+) -> (\S+) ")
 LEAN = re.compile(r"\] LEAN pitch ([+-][\d.]+) deg \(\w+\)\s+roll ([+-][\d.]+) deg")
 
 
+STAMP = re.compile(r"^(\d{4}-\d\d-\d\d)_(\d\d)(\d\d)(\d\d)_(.*)$")
+PAIR_S = 60.0          # the Bag tab starts at most this long after the session's tab folder (2026-12-01: 9-10 s)
+
+
+def _pair(name, folder, prefix, lo, hi):
+    """the entry prefix + <stamp>_<name> in folder whose stamp is lo..hi s after the given <date>_<HHMMSS>_<name> (same date and
+    name), the nearest one; the exact stamp wins"""
+    m = STAMP.match(name)
+    if not m:
+        return None
+    exact = os.path.join(folder, prefix + name)
+    if os.path.isdir(exact):
+        return exact
+    s0 = int(m.group(2)) * 3600 + int(m.group(3)) * 60 + int(m.group(4))
+    best = None
+    for c in glob.glob(os.path.join(folder, f"{prefix}{m.group(1)}_*_{m.group(5)}")):
+        k = STAMP.match(os.path.basename(c)[len(prefix):])
+        if not k or k.group(5) != m.group(5) or not os.path.isdir(c):
+            continue
+        dt = int(k.group(2)) * 3600 + int(k.group(3)) * 60 + int(k.group(4)) - s0
+        if lo <= dt <= hi and (best is None or abs(dt) < best[0]):
+            best = (abs(dt), c)
+    return best[1] if best else None
+
+
 def tab_dir_of(bag):
-    """~/robot_recordings/tabs_<stamp>_<name> of ~/robot_bags/bag_<stamp>_<name> (the same session)"""
+    """~/robot_recordings/tabs_<stamp>_<name> of ~/robot_bags/bag_<stamp>_<name> (the same session): the same stamp, or the tab folder
+    of the same date and name 0..60 s BEFORE the bag (2026-12-01: tabs_..._141038 / bag_..._141048)"""
     name = os.path.basename(os.path.normpath(bag))
     if not name.startswith("bag_"):
         return None
-    d = os.path.expanduser(os.path.join("~/robot_recordings", "tabs_" + name[4:]))
-    return d if os.path.isdir(d) else None
+    return _pair(name[4:], os.path.expanduser("~/robot_recordings"), "tabs_", -PAIR_S, 0)
+
+
+def bag_dir_of(tab_dir, bags="~/robot_bags"):
+    """the inverse: ~/robot_bags/bag_<stamp>_<name> of a tab folder (the same stamp, or the bag 0..60 s after the tab folder) or None"""
+    name = os.path.basename(os.path.normpath(tab_dir))
+    if not name.startswith("tabs_"):
+        return None
+    return _pair(name[5:], os.path.expanduser(bags), "bag_", 0, PAIR_S)
+
+
+def localiser(B):
+    """the localiser's pose of the robot in the saved map (LOC, nav_msgs/Odometry): t (bag epoch s), x, y (m), yaw (rad) or None"""
+    k = "odo" + LOC
+    if k + "_t" not in B:
+        return None
+    return {"t": B[k + "_t"], "x": B[k + "_pos"][:, 0].astype(np.float64), "y": B[k + "_pos"][:, 1].astype(np.float64),
+            "yaw": yaw_of(B[k + "_quat"]), "stamp": B[k + "_stamp"]}
+
+
+def homing_status(B):
+    """the DecisionModule's homing status (HSTAT, String "phase=APPROACH,ws=T1,d_work=0.123,along=..,lat=..,dyaw_deg=..,reason=-")
+    -> list of (t, {key: value}); numbers as float where they parse"""
+    k = "str" + HSTAT
+    if k not in B:
+        return []
+    out = []
+    for t, s in zip(B[k + "_t"], B[k]):
+        d = {}
+        for it in str(s).split(","):
+            kk, _, v = it.partition("=")
+            try:
+                d[kk.strip()] = float(v)
+            except ValueError:
+                d[kk.strip()] = v.strip()
+        out.append((float(t), d))
+    return out
 
 
 def tsec(m):
@@ -428,7 +498,7 @@ def summary(B):
     for name in sorted(st, key=lambda n: -st[n][0]):
         n, a, b = st[name]
         key = {JI: "ji_t", PIO: "pio_t", CMD: "cmd_t", CMDVEL: "cmdvel_t", ODOM: "odom_t"}.get(name)
-        cand = [key] if key else ["f32" + name + "_t", "str" + name + "_t", "val" + name + "_t"]
+        cand = [key] if key else ["f32" + name + "_t", "str" + name + "_t", "val" + name + "_t", "odo" + name + "_t"]
         tt = next((B[k] for k in cand if k and k in B), None)
         if tt is not None and len(tt) > 2:
             dt = np.diff(tt)
@@ -449,6 +519,15 @@ def summary(B):
         print("policy_active: " + ", ".join(f"{t - t0:.3f} s {n}" for t, n in zip(B[k + "_t"], B[k])))
     if "odom_t" in B:
         print("/dog_odom: " + ("live" if odom_live(B) else "ALL ZERO (pose and twist): Unitree's estimator is not running, not usable"))
+    L = localiser(B)
+    if L is not None:
+        d = np.hypot(np.diff(L["x"]), np.diff(L["y"]))
+        print(f"{LOC}: {len(L['t'])} poses, x {L['x'].min():+.3f} .. {L['x'].max():+.3f}, y {L['y'].min():+.3f} .. {L['y'].max():+.3f} m, "
+              f"path {d.sum():.2f} m")
+    hs = homing_status(B)
+    if hs:
+        ph = [hs[0][1].get("phase")] + [d.get("phase") for (_, d), (_, p) in zip(hs[1:], hs[:-1]) if d.get("phase") != p.get("phase")]
+        print(f"{HSTAT}: {len(hs)} messages, phases {' -> '.join(str(p) for p in ph)}")
 
 
 def main():
