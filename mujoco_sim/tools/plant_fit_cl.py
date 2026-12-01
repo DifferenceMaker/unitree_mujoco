@@ -66,6 +66,12 @@ RUNS = {
     # 2026-11-30 (s6 policies on the robot, cap 1.0; pc4 was off: no bags yet -> scored from the tab log, tab_features)
     "1130t44": ("2026-11-30_090415_balance_s6_t44", ""), "1130cov": ("2026-11-30_093137_balance_s6_seed_cover", ""),
     "1130surg": ("2026-11-30_093913_balance_s6_seed_surgical", ""),
+    # 2026-12-01 (s6_seed_cover, cap 1.0; each bag starts ~10 s after its tab folder: bag_of pairs them). 1201home = the first homing
+    # that ended READY (DecisionModule commands; its plan replays the walk -> balance switch, replay_plan.py --switch-back 6);
+    # 1201att1 = the first homing attempt, its plan cut at 13:39:27.0 (--until: the BridgeModule tab was stopped at 13:39:27.1);
+    # 1201tel = a teleop run with the old loop timing (its tab folder names no policy: the rig walk given explicitly)
+    "1201home": ("2026-12-01_141038_balance_s6_seed_cover", ""), "1201att1": ("2026-12-01_133538_balance_s6_seed_cover", ""),
+    "1201tel": ("2026-12-01_135825_balance", "s6_seed_cover"),
 }
 # windows (s on the replay clock) where something outside the robot acted on it, so no sim can match: (start, end) per run.
 # 1126a (operator 2026-11-26: "the rope helped there ... take those out"): the safety rope at the end of three sideways blocks --
@@ -171,6 +177,13 @@ _kin_lock = threading.Lock()
 _kin = [None]
 
 
+def bag_of(run):
+    """the run's bag dir: ~/robot_bags/bag_<stamp>, or (2026-12-01: the Bag tab starts ~10 s after the tab folder) the bag of the same
+    date and name 0..60 s after the tab folder's stamp (bag_read.bag_dir_of); a path that does not exist when there is none"""
+    import bag_read as br
+    return br.bag_dir_of(os.path.join(RECS, "tabs_" + RUNS[run][0]), BAGS) or os.path.join(BAGS, "bag_" + RUNS[run][0])
+
+
 def cap_of(run):
     import plant_fit as pf
     return pf.cap_frac_of("bag_" + RUNS[run][0])
@@ -203,7 +216,7 @@ def robot_wz_plan(run, force=False):
     if os.path.exists(out) and not force:
         return out
     plan = json.load(open(src))
-    B = br.load(os.path.join(BAGS, "bag_" + RUNS[run][0]))
+    B = br.load(bag_of(run))
     al = br.align(B, plan, os.path.dirname(plan["log"]))
     tb = B["cmd_t"] - al["t_switch"]
     C = B["cmd"].astype(np.float64)
@@ -367,7 +380,7 @@ def robot_features(run, force=False):
             return R0
     import bag_read as br
     import replay_robot as rr
-    R = rr.load_robot(os.path.join(BAGS, "bag_" + RUNS[run][0]))
+    R = rr.load_robot(bag_of(run))
     t, Q, _ = rr.robot_state(R, "legodo", hz=50.0)
     imu = rr.qmul(Q[:, 3:7], rr.qz(Q[:, 19]))                           # pelvis -> torso IMU: R_imu = R_pelvis Rz(q_torso)
     segs = R["plan"]["segments"]
@@ -384,7 +397,7 @@ def robot_features(run, force=False):
 
 
 def has_bag(run):
-    return os.path.isdir(os.path.join(BAGS, "bag_" + RUNS[run][0]))
+    return os.path.isdir(bag_of(run))
 
 
 # ── the TAB-LOG robot side (2026-11-30): a run whose bag is not on this PC (pc4 off) still has its MovementModule tab log, whose
