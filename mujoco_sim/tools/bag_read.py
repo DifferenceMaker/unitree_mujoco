@@ -107,23 +107,44 @@ def dec_scalar(buf, typ):
 
 
 def db_files(bag):
+    """the bag's storage files: *.db3, or *.db3.zstd (the Bag tab records with --compression-mode file --compression-format zstd
+    since 2026-12-01: a 300 MB run closes as ~50 MB). A compressed file is listed as it is; _open_db unpacks it on the fly."""
     f = sorted(glob.glob(os.path.join(bag, "*.db3")))
+    f += [z for z in sorted(glob.glob(os.path.join(bag, "*.db3.zstd"))) if z[:-5] not in f]
     if not f:
-        raise FileNotFoundError(f"no .db3 in {bag}")
+        raise FileNotFoundError(f"no .db3 / .db3.zstd in {bag}")
     return f
+
+
+def _open_db(f):
+    """sqlite connection to a bag file (read-only) + the temporary file to delete afterwards (a .zstd is unpacked into the system's
+    temp directory with the zstd command line tool; the bag itself is never written)"""
+    tmp = None
+    if f.endswith(".zstd"):
+        import subprocess
+        import tempfile
+        fd, tmp = tempfile.mkstemp(suffix=".db3", prefix="bag_read_")
+        os.close(fd)
+        subprocess.run(["zstd", "-d", "-q", "-f", "-o", tmp, f], check=True)
+        f = tmp
+    return sqlite3.connect(f"file:{os.path.abspath(f)}?mode=ro&immutable=1", uri=True), tmp
 
 
 def read_bag(bag):
     """decode every message of the bag's .db3 file(s) -> a flat dict of numpy arrays (see the module doc)"""
     topics, raw = {}, {}
     for f in db_files(bag):
-        con = sqlite3.connect(f"file:{os.path.abspath(f)}?mode=ro&immutable=1", uri=True)
-        ids = {i: (n, t) for i, n, t in con.execute("select id, name, type from topics")}
-        for i, (n, t) in ids.items():
-            topics[n] = t
-        for tid, ts, data in con.execute("select topic_id, timestamp, data from messages order by timestamp"):
-            raw.setdefault(ids[tid][0], []).append((ts, data))
-        con.close()
+        con, tmp = _open_db(f)
+        try:
+            ids = {i: (n, t) for i, n, t in con.execute("select id, name, type from topics")}
+            for i, (n, t) in ids.items():
+                topics[n] = t
+            for tid, ts, data in con.execute("select topic_id, timestamp, data from messages order by timestamp"):
+                raw.setdefault(ids[tid][0], []).append((ts, data))
+        finally:
+            con.close()
+            if tmp:
+                os.unlink(tmp)
     out = {"bag": os.path.basename(os.path.normpath(bag)), "version": VERSION, "topics": json.dumps(topics)}
     stats = {}
     for name, msgs in raw.items():
