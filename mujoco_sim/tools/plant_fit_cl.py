@@ -1209,6 +1209,8 @@ def search_cmd(a):
         robot_features(r)
     global SCORE, YAW
     SCORE, YAW = a.score, a.yaw
+    if a.vbin_weight != WEIGHT3["vbin"]:                              # 2026-12-02: J3 with the speed-bin group weighed differently
+        WEIGHT3["vbin"] = a.vbin_weight                                 # (this search process only; J and J2 unaffected)
     for r in runs + (a.margin_runs.split(",") if a.margin_runs else []):
         plan_of(r)
     base = full(load_params(a.base))
@@ -1478,6 +1480,7 @@ def main():
     a.add_argument("--pop", type=int, default=16); a.add_argument("--sigma0", type=float, default=0.12); a.add_argument("--seed", type=int, default=20261126)
     a.add_argument("--until", default="06:15"); a.add_argument("--trials", type=int, default=100000)
     a.add_argument("--slots", default="40-51", help="replay instances, first-last"); a.add_argument("--gap", type=float, default=8.0)
+    a.add_argument("--vbin-weight", type=float, default=2.0, help="J3's weight of the speed-bin group (2 = J3 as defined; 2026-12-02)")
     a.add_argument("--score", default="J", choices=("J", "J2", "J3"), help="the objective (J2: + straight-block drift, stops weighed up, 2026-11-30 night; J3: J2 + the speed-bin side read-out, 2026-12-01)")
     a.add_argument("--yaw", default="sim", choices=("sim", "robot"))
     a = sp.add_parser("show"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8)
