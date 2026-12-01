@@ -40,6 +40,15 @@ THE SAME VIEWPOINT AS THE FOOTAGE (2026-11-30: "make it so the camera angles of 
   The octagon tape is drawn on the sim floor where the camera fit put it relative to the robot. In this view the sim picture carries
   no lean lines (like the camera panel); the lean is in the read-out row and the strips. With the run's bag (--chart-bag <bag dir>)
   the robot's black trace is the bag's IMU at full rate (the tab log's 1 Hz samples only where the bag does not reach).
+
+A HOMING RUN'S MAP AND RECORD (2026-12-01: "make a video of how the robot homed ... in the same 3 way video ... add a table"):
+  --homing-row (needs --chart-bag; tools/homing_map_row.py) adds a row of --homing-row-h px between the read-out row and the command
+  band: a top-down map in the localiser's frame (the saved point cloud --map-pcd faint, the table edge, A, W with its acceptance ring,
+  the planned line, the robot's localiser path growing with the video and coloured by the commanded forward speed, its pose and
+  command arrow, the phase; each sim's pelvis path anchored at the robot's start pose) and the run's record as a table (phases with
+  t / duration, distance walked, the error at the balance request and at READY, the acceptance from --homing-cfg, max |roll| / |pitch|
+  on the walk, the Bridge loop mean, and J / roll r / pitch r of each sim panel from --homing-scores, eval jsons in panel order, run
+  --homing-run). A taller --size keeps the 640x360 panels: e.g. --size 1920x1440 --panel-frac 0.25 --homing-row-h 520.
 """
 import argparse
 import math
@@ -391,6 +400,12 @@ def main():
     ap.add_argument("--max-frames", type=int, default=0, help="debug: stop after this many frames")
     ap.add_argument("--chart-bag", default="", help="the run's robot bag for the strips and the roll read-outs only (the robot's "
                                                     "full-rate lean, black), WITHOUT a bag panel: e.g. camera footage | sim | sim")
+    ap.add_argument("--homing-row", action="store_true", help="add the homing map + record row (tools/homing_map_row.py; needs --chart-bag)")
+    ap.add_argument("--homing-row-h", type=int, default=520, help="the homing row's height (px)")
+    ap.add_argument("--homing-scores", default="", help="eval jsons of tools/plant_fit_cl.py, one per sim panel in panel order (comma list)")
+    ap.add_argument("--homing-run", default="", help="the run's key in those jsons (tools/plant_fit_cl.py RUNS, e.g. 1201home)")
+    ap.add_argument("--map-pcd", default="", help="the saved map's point cloud (GlobalMap.pcd; floor.yaml next to it) as the map's background")
+    ap.add_argument("--homing-cfg", default="", help="DecisionModule/main/services/homing_plan.py: the acceptance limits (HomingConfig)")
     ap.add_argument("--readout", default="below", choices=("below", "inside"),
                     help="below (default): each panel's roll / pitch read-out in a row UNDER its panel, nothing over the picture but the "
                          "label bar; inside: the older roll gauge + pitch box drawn in the picture")
@@ -482,7 +497,8 @@ def main():
     PH = int(round(H * a.panel_frac)) // 2 * 2
     HB = 46                                    # the command band
     HR = 58 if a.readout == "below" else 0     # the read-out row under the panels
-    Hc = H - PH - HR - HB
+    HM = a.homing_row_h if a.homing_row else 0  # the homing map + record row (--homing-row)
+    Hc = H - PH - HR - HB - HM
     PW = W // N
     for p in panels:
         if p["kind"] == "video":
@@ -550,9 +566,24 @@ def main():
         overlays.append({"t": ins(T), "roll": ins(p["ol_roll"]), "pitch": ins(p["ol_pitch"]), "color": p["hex"], "lw": 1.3,
                          "label": p["label"].split(" (")[0] + f" (raw 100 Hz, re-synced every {p['meta']['window']:g} s: ticks)"})
         marks = {"times": p["syncs"], "color": p["hex"]}
+    homing = None
+    if a.homing_row:
+        if R is None:
+            sys.exit("--homing-row needs the run's bag (--chart-bag)")
+        import homing_map_row as hmr
+        sims_ = [(p["label"], p["rgb"], p["state"]) for p in panels if p["kind"] == "sim"]
+        sc_ = []
+        for (lab_, rgb_, _), f_ in zip(sims_, [x for x in a.homing_scores.split(",") if x]):
+            o_ = json.load(open(f_))["runs"][a.homing_run]
+            sc_.append((lab_.split(" (")[0].replace("sim · ", "").replace(" plant", ""), rgb_, o_))
+        homing = hmr.HomingRow(R["B"], plan, sims_, sc_, W, HM, pcd=a.map_pcd or None, homing_cfg=a.homing_cfg or None, t_end=t1)
+        print(f"[homing] {json.dumps(homing.summary(), default=float)}")
     chart, chart_faded, xmap, ymr, ymp, boxes = make_chart(reps, [l.split(" (")[0] for l, _ in sim_pairs], t0, t1, W, Hc, robot=robot,
                                                            blocks=blocks, robot_base=R["base"] if R else None, robot_note=robot_note,
                                                            overlays=overlays, marks=marks, footage=any(p["kind"] == "video" for p in panels))
+    if HM and chart.shape[0] < Hc:              # matplotlib rounds the figure height down (4.56 in -> 455 px): pad at the TOP, where
+        pad = np.full((Hc - chart.shape[0], W, 3), hex_rgb(rf.SURFACE), np.uint8)   # the y maps (measured from Hc down) stay exact
+        chart, chart_faded = np.concatenate([pad, chart]), np.concatenate([pad, chart_faded])
     f_lab = ImageFont.truetype(FONT_B, 27); f_small = ImageFont.truetype(FONT, 16); f_g = ImageFont.truetype(FONT, 15)
     f_gb = ImageFont.truetype(FONT_B, 18); f_gm = ImageFont.truetype(FONT_M, 18)
     f_hdr = ImageFont.truetype(FONT, 22); f_hdr_m = ImageFont.truetype(FONT_M, 22); f_hdr_b = ImageFont.truetype(FONT_B, 22)
@@ -806,10 +837,14 @@ def main():
         im = Image.new("RGB", (W, HB), surf)
         dr = ImageDraw.Draw(im)
         vx, vy, wz, ph = ra.cmd_at(segs, t)
+        sb = plan.get("switch_back")                  # a plan with --switch-back (2026-12-01): after the robot's switch back, say so
+        if sb and t >= sb["t_switch_robot"]:
+            ph = "balance_back"
         x = 22
         for txt, f, col in ((f"t {t:+6.1f} s", f_hdr_m, ink), ("command", f_hdr, ink2),
                             (f"vx {vx:+.2f}  vy {vy:+.2f} m/s  wz {wz:+.2f} rad/s", f_hdr_m, ink),
-                            (ra.PHASE_TEXT.get(ph, ph) if ph != "balance" else "balance stand (before the switch)", f_hdr_b, ink)):
+                            ({"balance": "balance stand (before the switch)", "balance_back": "balance (the robot switched back)"}.get(
+                                ph, ra.PHASE_TEXT.get(ph, ph)), f_hdr_b, ink)):
             dr.text((x, 9), txt, font=f, fill=col)
             x += dr.textlength(txt, font=f) + (40 if f is not f_hdr else 14)
         rt = f"{walk} · robot run {run_name[5:20]} · {a.speed:g}x speed"
@@ -849,8 +884,10 @@ def main():
                 out[:PH, i * PW - 2:i * PW + 2] = 12
         if HR:
             out[PH:PH + HR] = readout_row(t)
-        out[PH + HR:PH + HR + HB] = band(t)
-        out[PH + HR + HB:] = chart_at(t)
+        if HM:
+            out[PH + HR:PH + HR + HM] = homing.frame(t)
+        out[PH + HR + HM:PH + HR + HM + HB] = band(t)
+        out[PH + HR + HM + HB:] = chart_at(t)
         return out
 
     if a.stills:
