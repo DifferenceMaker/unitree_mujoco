@@ -211,6 +211,7 @@ SCALE.update({"vroll": 1.0, "vlat": 0.05})
 WEIGHT3 = {**WEIGHT2, "vbin": 2.0}
 GROUP3 = {**GROUP2, "vroll": "vbin", "vlat": "vbin"}
 SCORE = "J"            # the search's objective: "J" (the score of 2026-11-25..30), "J2" or "J3" (2026-12-01)
+WALK = ""              # eval --walk (2026-12-02): another walk policy on every run's timeline (the robot side stays the run's)
 YAW = "sim"            # "sim": the rig's MovementModule runs its own yaw-hold on the sim's heading (every replay before 2026-11-30 night);
                        # "robot": the rig's yaw-hold is OFF and the plan carries the robot's SENT wz (robot_wz_plan)
 ROBOT_V = 3            # robot_<run>.json cache version (2: + odrift / oyawrate / straight keys; 3: + vroll / vlat / vfwd, 2026-12-01)
@@ -927,7 +928,7 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None, reruns=2):
         d = os.path.join(LR, rtag)
         shutil.rmtree(d, ignore_errors=True)
         cmd = ["bash", os.path.join(HERE, "replay_run.sh"), plan_of(run)] + (["--scene", scene] if scene else []) + ra_ + yh \
-            + (["--walk", RUNS[run][1]] if RUNS[run][1] else []) + ["--tag", rtag, "--record", "--instance", str(k)]
+            + (["--walk", WALK or RUNS[run][1]] if (WALK or RUNS[run][1]) else []) + ["--tag", rtag, "--record", "--instance", str(k)]
         lf = open(os.path.join(OUT, "launch", f"{rtag}.log"), "w")
         return d, subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=ROOT), time.time()
 
@@ -1095,8 +1096,8 @@ def robot_cmd(a):
 
 def eval_cmd(a):
     os.makedirs(os.path.join(OUT, "launch"), exist_ok=True)
-    global GAP_S, TAB_TOO, YAW
-    GAP_S, TAB_TOO, YAW = a.gap, a.tab_too, a.yaw
+    global GAP_S, TAB_TOO, YAW, WALK
+    GAP_S, TAB_TOO, YAW, WALK = a.gap, a.tab_too, a.yaw, a.walk
     lo, hi = (int(v) for v in a.slots.split("-"))
     orphan_check(range(lo, hi + 1))
     rigs = Rigs(tuple(range(lo, hi + 1)))
@@ -1469,6 +1470,7 @@ def main():
     a.add_argument("--margin-runs", default=""); a.add_argument("--margin-x", type=float, default=1.3)
     a.add_argument("--tab-too", action="store_true", help="bag runs: also the tab-log score J_tab (how far it agrees with J)")
     a.add_argument("--yaw", default="sim", choices=("sim", "robot"), help="robot: replay the robot's own yaw-hold wz, the rig's hold off (2026-11-30 night)")
+    a.add_argument("--walk", default="", help="replay this vendored walk policy on every run's timeline instead of the run's own (2026-12-02)")
     a = sp.add_parser("rescore"); a.add_argument("--params", required=True); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
     a.add_argument("--tab-too", action="store_true")
     a.add_argument("--suffix", default="", help="eval_<tag><i>_rescore<suffix>.json (2026-12-01: keep an earlier rescore file)")
