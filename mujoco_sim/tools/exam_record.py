@@ -60,6 +60,7 @@ ap.add_argument("--homing-fixed", default=None, help="1 = Test 3 used the fixed 
 ap.add_argument("--plant-name", default=None); ap.add_argument("--plant-file", default=None); ap.add_argument("--plant-md5", default=None)
 ap.add_argument("--cap", default=None, help="BRIDGE_TAU_CAP_FRAC the rig ran (meta.tau_cap_frac; absent = the Bridge default 0.6)")
 ap.add_argument("--world-env", default=None, help="the plant's rig variables, ';'-separated (meta.exam4.world_env)")
+ap.add_argument("--quiet-dir", default=None, help="Exam #5: the quiet leg's dir (Test 9 in the stock world; exam.sh <EX>/quiet) -> rec p9")
 a = ap.parse_args()
 SIM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX, name, slug = a.exam_dir, a.name, a.slug
@@ -101,14 +102,15 @@ if stairs:
     stairs["rows"] = {"hz": 10, "cols": cols, "rows": rows} if rows else None
 
 ladders = pushes = stumble = enc = None
-E3 = a.exam in ("3", "4")   # Exam #3 (2026-11-13) = the Exam #2 record + Test 6; Exam #4 (2026-11-30) = Tests 0-5 of Exam #3 rev 3 + Test 7
-E4 = a.exam == "4"
+E3 = a.exam in ("3", "4", "5")   # Exam #3 (2026-11-13) = the Exam #2 record + Test 6; Exam #4 (2026-11-30) = Tests 0-5 of Exam #3 rev 3 + Test 7
+E4 = a.exam in ("4", "5")        # Exam #5 (2026-12-03) = Exam #4 + Test 8 (p8) + Test 9 (p9, the quiet leg)
+E5 = a.exam == "5"
 T6 = a.exam == "3"          # Test 6 (the "enc" record): Exam #3 only -- Exam #4 does not run it (decision 2026-11-30)
 iv = lambda x: int(x) if x not in (None, "") else None
 REV = iv(a.rev) if E3 else None   # rev 2 (2026-11-13): only an Exam #3 record carries a revision
 if a.rev not in (None, "") and not E3:
     print(f"exam_record: --rev {a.rev} ignored (only Exam #3 has revisions; --exam {a.exam})")
-if a.exam in ("2", "3", "4"):
+if a.exam in ("2", "3", "4", "5"):
     import re, subprocess
     ladders = load(f"{EX}/ladders_{name}.jsonl"); ladders = ladders[-1] if ladders else None
     pushes = load(f"{EX}/pushes_{name}.jsonl"); pushes = pushes[-1] if pushes else None
@@ -164,6 +166,16 @@ if E4:   # Test 7 (2026-11-30): the record + its rows at 5 Hz (the numbers live 
         cols, rows = traj_rows(ab.get("traj_file"), every=2)
         ab["rows"] = {"hz": 5, "cols": cols, "rows": [[round(v, 3) if isinstance(v, float) else v for v in r] for r in rows]} if rows else None
 PLANT = {"name": a.plant_name, "file": a.plant_file, "md5": a.plant_md5} if a.plant_name else None
+p8 = p9 = None
+if E5:   # Test 8 (this dir) + Test 9 (the quiet leg's dir): the records + their rows at 10 Hz (the starts / reversals / turns are read from them)
+    def p8_load(d):
+        r = load(f"{d}/p8_{name}.jsonl") if d else []
+        r = r[-1] if r else None
+        if r:
+            cols, rows = traj_rows(r.get("traj_file"), every=1)
+            r["rows"] = {"hz": 10, "cols": cols, "rows": [[round(v, 4) if isinstance(v, float) else v for v in x] for x in rows]} if rows else None
+        return r
+    p8, p9 = p8_load(EX), p8_load(a.quiet_dir)
 if T6:   # Test 6 (2026-11-13): the record + its rows at 2 Hz (the numbers live in the segments; the rows are for a drawing)
     enc = load(f"{EX}/enc_{name}.jsonl"); enc = enc[-1] if enc else None
     if enc:
@@ -177,7 +189,15 @@ spec = importlib.util.spec_from_file_location("exam_report_lib", os.path.join(SI
 score = None
 if spec and os.path.exists(spec.origin):
     lib = importlib.util.module_from_spec(spec); spec.loader.exec_module(lib)
-    if E4:   # Exam #4 (2026-11-30, section 18): the base rows x 0.80 + the new rows; the completeness checks
+    if E5:   # Exam #5 (2026-12-03): Exam #4 x E5_BASE_SCALE + the Test 8 / 9 rows + the quiet constraints
+        score = lib.score_e5(handover, ladders, pushes, homing, ab=ab, p8=p8, p9=p9, n_homing=int(a.n), tilt_fail_deg=float(a.tilt_fail_deg) if a.tilt_fail_deg else None,
+                             plant=PLANT)
+        print(f"EXAM #5: score {score['score']} (" + ", ".join(f"{q} {v}" for q, v in score["parts"].items()) + f"), world {score['e4']['world']} + quiet leg {score['e5']['quiet_world']}, "
+              + ("COMPLETE" if score["complete"] else "!! INCOMPLETE: " + " | ".join(score["incomplete"])))
+        print("  Exam #5 rows: " + ", ".join(f"{m['key']} {m['value']}" for m in score["metrics"] if m.get("e5")))
+        bad = [f"{c['name']} {c['value']}" for c in score["constraints"] if not c["pass"]]
+        print(f"  feasible {score['feasible']}" + (f" (failing: {', '.join(bad)})" if bad else ""))
+    elif E4:   # Exam #4 (2026-11-30, section 18): the base rows x 0.80 + the new rows; the completeness checks
         score = lib.score_e4(handover, ladders, pushes, homing, ab=ab, n_homing=int(a.n), tilt_fail_deg=float(a.tilt_fail_deg) if a.tilt_fail_deg else None,
                              plant=PLANT)
         print(f"EXAM #4: score {score['score']} (" + ", ".join(f"{q} {v}" for q, v in score["parts"].items()) + f"), world {score['e4']['world']}, "
@@ -226,10 +246,12 @@ if REV is not None:   # Exam #3 rev 2 (2026-11-13): the revision, the fixed homi
 if a.cap not in (None, ""): rec["meta"]["tau_cap_frac"] = float(a.cap)   # the exam's world (2026-11-30)
 if PLANT or E4: rec["meta"]["plant"] = PLANT                                # null = the stock world
 if E4: rec["meta"]["exam4"] = {"rev": lib.E4_REV, "world_env": a.world_env.split(";") if a.world_env else None}   # rev 2 = the 2026-11-30 evening design
-if a.exam in ("2", "3", "4"):
+if E5: rec["meta"]["exam5"] = {"rev": lib.E5_REV, "quiet_world": lib.E5_Q_WORLD, "quiet_dir": a.quiet_dir}
+if a.exam in ("2", "3", "4", "5"):
     rec["ladders"], rec["pushes"], rec["stumble"] = ladders, pushes, stumble
     if T6: rec["enc"] = enc   # only an Exam #3 record has the key (Exam #4 does not run Test 6)
     if E4: rec["ab"] = ab     # Test 7: only an Exam #4 record has the key (an Exam #2 record's structure is what it was)
+    if E5: rec["p8"], rec["p9"] = p8, p9   # Exam #5: Test 8 (the exam's world) + Test 9 (the quiet leg, stock)
     rec["meta"]["metrics_doc"] = "unitree_mujoco/mujoco_sim/results/EXAM2_SPEC.md"
 out_local = f"{EX}/exam_{name}.json"
 json.dump(rec, open(out_local, "w"), separators=(",", ":"))

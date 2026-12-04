@@ -8,6 +8,7 @@ Score (0-100, every term bounded; a ranking aid, the weights are a choice -- res
   survival  10  homing arrivals / n, times 0 if the staircase fell
 """
 import json
+import math
 import os
 import statistics as st
 
@@ -1812,9 +1813,367 @@ def rescore_e4(rec):
                     n_homing=int(m.get("n") or 10), plant=m.get("plant"))
 
 
+# ══ EXAM #5 (2026-12-03, s8 scaffold; EXAM2_SPEC section 19 = this block's comments) ══════════════════════════════════════════════
+# = Exam #4 (every test, every row, the plant world) + the commander's "s8" posture block in every segment + TEST 8 (the plant world:
+# the low commands from standstill three times, the sideways step / reversal / stops, the turns in place, straight walks at vy = 0) +
+# TEST 9 (the QUIET LEG, the stock world: a 60 s stand, a 10 s walk, a 60 s rest, a sideways walk + rest, a turn + rest). Why two worlds:
+# the eye's verdicts on the s7 picks (stock sim2sim, 2026-12-03) are reproduced by the stock stand (t27_a quiet, t38_a / t38_b / t12_a
+# not) and NOT by n3best, whose plant shuffles every policy (n3best already predicted a balance shuffle the robot did not do, and the
+# robot stood still in 8 of 12 rests with s7_t27_a on 2026-12-03 16:44). Tests 8 / 9 are ONE "script" plan line each (one reset + the
+# ladders' clean engagement, then the segments back to back); the names carry the part (L / V / T / C, Q) and are unique.
+E5_REV = 1
+E5_LOW_ROUNDS = 3                     # every low command from standstill this many times (the robot's starts are bistable)
+E5_LOW_CMDS = (("vx", 0.05), ("vx", 0.10), ("vx", -0.05), ("vx", -0.10), ("vx", -0.15),
+               ("vy", 0.05), ("vy", -0.05), ("vy", 0.10), ("vy", -0.10), ("vy", 0.15), ("vy", -0.15), ("vy", 0.20), ("vy", -0.20),
+               ("wz", 0.10), ("wz", -0.10), ("wz", 0.15), ("wz", -0.15), ("wz", 0.25), ("wz", -0.25))
+E5_LOW_T = {"rest": 4.0, "rung": 8.0}  # s: the standstill before each low command / the command
+E5_V_T = {"rest": 4.0, "step": 4.0, "stop": 6.0}   # s: the sideways step / reversal / stops
+E5_TURNS = (0.25, 0.35, 0.45)         # rad/s, both signs, in place: 3 s turn + 4 s tail at zero
+E5_TURN_T = {"rest": 4.0, "turn": 3.0, "tail": 4.0}
+E5_CRAB = ((0.20, 6.0), (0.40, 6.0))  # straight forward at vy = 0 from standstill (m/s, s); + V's forward 0.30 and backward -0.15
+E5_Q = (("Q_stand", 0, 0, 0, 60.0), ("Q_walk", 0.30, 0, 0, 10.0), ("Q_rest", 0, 0, 0, 60.0), ("Q_side", 0, 0.20, 0, 6.0), ("Q_rest2", 0, 0, 0, 20.0),
+        ("Q_turn", 0, 0, 0.40, 6.0), ("Q_rest3", 0, 0, 0, 20.0))   # Test 9 (the stock world)
+E5_Q_WORLD = "stock"
+
+
+def _ax_cmd(ax, v):
+    c = [0.0, 0.0, 0.0]; c[("vx", "vy", "wz").index(ax)] = v; return c
+
+
+def p8_segments():
+    """Test 8's segments [(name, vx, vy, wz, s)] in order (THE one place: the plan line and the scorer read it)"""
+    S = []
+    for r in range(1, E5_LOW_ROUNDS + 1):
+        cmds = E5_LOW_CMDS if r % 2 else tuple(reversed(E5_LOW_CMDS))   # every other round reversed: another stance before each start
+        for i, (ax, v) in enumerate(cmds):
+            S.append((f"L{r}_rest{i:02d}", 0.0, 0.0, 0.0, E5_LOW_T["rest"]))
+            S.append((f"L{r}_{ax}{v:+.2f}", *_ax_cmd(ax, v), E5_LOW_T["rung"]))
+    V = E5_V_T
+    S += [("V_rest0", 0, 0, 0, V["rest"]), ("V_up+0.10", 0, 0.10, 0, V["step"]), ("V_rev-0.10", 0, -0.10, 0, V["step"]), ("V_stop1", 0, 0, 0, V["stop"]),
+          ("V_up-0.10", 0, -0.10, 0, V["step"]), ("V_rev+0.10", 0, 0.10, 0, V["step"]), ("V_stop2", 0, 0, 0, V["stop"]),
+          ("V_s+0.20", 0, 0.20, 0, V["step"]), ("V_stop3", 0, 0, 0, V["stop"]), ("V_s-0.20", 0, -0.20, 0, V["step"]), ("V_stop4", 0, 0, 0, V["stop"]),
+          ("V_f+0.30", 0.30, 0, 0, V["step"]), ("V_stop5", 0, 0, 0, V["stop"]), ("V_b-0.15", -0.15, 0, 0, 6.0), ("V_stop6", 0, 0, 0, V["stop"])]
+    S.append(("T_rest0", 0, 0, 0, E5_TURN_T["rest"]))
+    k = 0
+    for w in E5_TURNS:
+        for sg in (1, -1):
+            k += 1
+            S += [(f"T_wz{sg * w:+.2f}", 0, 0, sg * w, E5_TURN_T["turn"]), (f"T_tail{k}", 0, 0, 0, E5_TURN_T["tail"])]
+    S.append(("C_rest0", 0, 0, 0, E5_LOW_T["rest"]))
+    for j, (v, d) in enumerate(E5_CRAB, 1):
+        S += [(f"C_vx{v:+.2f}", v, 0, 0, d), (f"C_rest{j}", 0, 0, 0, E5_LOW_T["rest"])]
+    return S
+
+
+def _script_line(segs, x=-3.0, y=0.0, yaw=180.0):
+    return f"script {x:g} {y:g} {yaw:g} " + ",".join(f"{n}:{vx:g}:{vy:g}:{wz:g}:{d:g}" for n, vx, vy, wz, d in segs)
+
+
+def p8_plan_line(x=-3.0, y=0.0, yaw=180.0):
+    """Test 8's plan line (the plant world): 'script X Y YAW name:vx:vy:wz:s,...'"""
+    return _script_line(p8_segments(), x, y, yaw)
+
+
+def p9_plan_line(x=-3.0, y=0.0, yaw=180.0):
+    """Test 9's plan line (the quiet leg, E5_Q_WORLD)"""
+    return _script_line(E5_Q, x, y, yaw)
+
+
+E5_SCORE_VERSION = 12      # meta.score.version of an Exam #5 record (Exam #4 = 11; its records keep their scores)
+E5_W0 = 0.326              # m: the DEFAULT stance's feet separation = FK of deploy.yaml default_joint_pos on the H1-2 MJCF (ankle_roll links,
+#                            pelvis frame; the robot's width tool ana1644/width.py) -- the rest stance is compared with THIS, not the own stand
+E5_NEAR = 0.24             # m: the training's feet_too_near threshold_walk (s7 parent params/env.yaml)
+E5_DEF = (0.0, -0.3, 0.0, 0.6, -0.3, 0.0) * 2 + (0.0,)   # rad, MJCF order: deploy.yaml default_joint_pos via joint_ids_map (12 legs + torso)
+E5_START_FRAC = 0.4        # a low command STARTED = travel along it >= 0.4 x |cmd| x (rung - 2 s), right sign
+E5_GAIN_WIN = 4.0          # s: a started rung's gain = the mean body-frame speed over its last 4 s / the command
+E5_DROP = ("stop_stance_err_cm",)   # Exam #4's rest stance against the OWN clean stand -> replaced by q_rest_width_cm (against E5_W0)
+E5_FALL = {"miss": 1.0, "step_s": E5_LOW_T["rung"], "gain_err": 1.0, "peak": 6.0, "delay_s": E5_V_T["step"], "coast_cm": 60.0, "yaw_deg": 30.0,
+           "asym": 1.0, "slide": 0.5, "crab": 200.0, "deg": 30.0, "cm": 30.0, "lifts": 100}
+# THE NEW ROWS (quality, test, key, label, unit, g, b, w, basis) -- ramp(x, g, b) as Exam #4. Weights + ramp ends: PROPOSAL 2026-12-03 (s8
+# scaffold), to be decided; "robot 12-03" = the s7_t27_a / s6_seed_cover teleop numbers, "rig 12-03" = the five-policy Exam #5 run.
+E5_ITEMS = (
+    ("tracking", "p8", "low_start_miss", "low commands from standstill (3 x 19): share that did NOT start (travel < 0.4 x cmd x 6 s)", "", 0.0, 0.35, 3.0, "robot 12-03: vy +0.05..+0.20 and vx -0.05 dead, -0.10 one of two"),
+    ("tracking", "p8", "low_step_s", "low commands from standstill: median time to the first foot lift (no lift = the rung)", "s", 0.5, 4.0, 1.0, "robot 12-03: dead starts 6-14 s"),
+    ("tracking", "p8", "low_gain_err", "low commands that started: median |gain - 1| (last 4 s)", "", 0.15, 1.0, 2.0, "robot 12-03: forward 1.2-1.4, sideways 1.5-1.8"),
+    ("between", "p8", "vy_rev_peak", "sideways reversal +-0.10 -> -+0.10: peak lateral speed in the new direction / 0.10 (mean of 2)", "", 1.5, 5.0, 1.5, "robot 12-03: 5.3 (-0.53 m/s)"),
+    ("between", "p8", "vy_rev_delay_s", "sideways reversal: time until the lateral velocity changes sign (mean of 2)", "s", 0.5, 2.5, 1.0, "proposal"),
+    ("between", "p8", "side_coast_cm", "sideways stops (4): median |lateral travel| after the command drops to zero", "cm", 5.0, 40.0, 1.5, "robot 12-03: 20-40 cm (forward 9-16)"),
+    ("between", "p8", "side_stop_yaw_deg", "sideways stops (4): median |heading change| after the drop", "deg", 2.0, 12.0, 0.5, "robot 12-03: up to 12 deg"),
+    ("gait", "p8", "turn_asym", "turning in place at +-0.25 rad/s from standstill (Test 8 low rounds, 3 starts a side): |mean steady yaw gain left - right|", "", 0.05, 0.40, 1.5, "robot 12-03: +0.30 -> 0.82, -0.25 -> 0.42 (0.40); rig 12-03 n3best: t27_a 0.26, s6 0.18, t12_a 0.07"),
+    ("gait", "p8", "turn_slide_m_rad", "turns in place (3 s + 4 s tail): |mean lateral slide per radian| (+ = left, both directions averaged)", "m/rad", 0.03, 0.40, 1.5, "robot 12-02/03: -0.23 m/rad in place (18 turns); rig 12-03 n3best: the five -0.25 .. -0.31 (stock ~0): b 0.40 keeps them on the ramp"),
+    ("gait", "p8", "crab_mm_s", "straight walks at vy = 0: mean(|forward v_y|, |backward v_y|), steady window", "mm/s", 10.0, 100.0, 2.0, "robot 12-03: forward 20-70, backward 100-120 mm/s"),
+    ("posture", "p9", "q_torso_deg", "quiet leg (stock) 60 s stand: |torso yaw joint mean|", "deg", 2.0, 8.0, 1.0, "rig 12-03 stock: s6 1.0, t12_a 2.1, t27_a 4.0, t38_b 4.8, t38_a 7.6"),
+    ("posture", "p9", "q_rest_width_cm", "quiet leg: |feet separation - the DEFAULT 0.326 m| at rest (60 s stand + 60 s rest after the walk)", "cm", 2.0, 8.0, 2.0, "robot 12-03 t27_a rests 0.26-0.29 m"),
+    ("posture", "p9", "q_walk_width_cm", "quiet leg: walking feet separation short of the default, max(0, 0.326 - mean(forward, sideways))", "cm", 2.0, 8.0, 1.5, "robot 12-03: forward mean 0.279 (t27_a) / 0.275 (s6)"),
+    ("posture", "p9", "q_walk_p10_cm", "quiet leg: walking feet separation p10 below feet_too_near 0.24, max(0, 0.24 - min p10)", "cm", 0.0, 5.0, 0.5, "robot 12-03: p10 0.253 / 0.221, sideways min 0.13-0.15"),
+    ("posture", "p9", "q_walk_arm_sd_deg", "quiet leg: arm sway walking = mean arm angle std over the forward / sideways / turn walks", "deg", 0.45, 0.75, 0.75, "rig 12-03 stock: s6 0.49, t27_a 0.57, t38_a 0.58, t38_b 0.59, t12_a 0.63"),
+    ("posture", "p9", "q_rest_arm_sd_deg", "quiet leg: arm sway at rest = mean arm angle std over the 60 s stand and the three rests after a walk / side walk / turn", "deg", 0.20, 0.70, 1.75, "rig 12-03 stock: s6 0.20, t27_a 0.25 | t38_b 0.40, t38_a 0.47, t12_a 0.66 (the eye: t12_a arm movements)"),
+    # the quiet constraints' own quantities as rows too (2026-12-03): the constraint is the requirement (E5_CONS = the eye's split), the
+    # ramp from that split (full points) to the level of the three policies the eye called ugly (0) gives the study a slope inside the
+    # feasible region when a study sets a looser limit (s7's 79 runs: the split passes 6, so no trial pairs at both seeds)
+    ("posture", "p9", "q_quiet_lifts", "quiet leg: foot lifts in the 60 s stand + the 60 s rest after the 10 s walk", "", 4.0, 25.0, 1.5, "rig 12-03 stock: t27_a 4, s6 7 | t38_a 28, t38_b 43, t12_a 56; s7's 79 runs p10 4 / p50 21 / p90 77"),
+    ("posture", "p9", "q_leg_sd_deg", "quiet leg: mean leg-joint std, the worse of the two rests", "deg", 0.60, 1.45, 1.5, "rig 12-03 stock: t27_a 0.57, s6 1.08 | t38_b 1.49, t38_a 1.68, t12_a 2.79; s7 p10 1.14 / p50 1.68"),
+    ("posture", "p9", "q_tilt_sd_deg", "quiet leg: tilt std, the worse of the two rests", "deg", 0.20, 0.60, 1.0, "rig 12-03 stock: t27_a 0.20, s6 0.23 | t38_a 0.89, t38_b 0.92, t12_a 1.01; s7 p10 0.31 / p50 0.52"),
+)
+# THE QUIET CONSTRAINTS (the quiet leg, stock): quiet standing + the default stance held + joint deviation followed = REQUIREMENTS (c <= 0)
+# (name, key, threshold, basis). PROPOSAL 2026-12-03 -- thresholds from the stock numbers of the five policies (t27_a / s6 pass, the
+# eye's not-quiet t38_a / t38_b / t12_a fail), to be decided.
+E5_CONS = (
+    ("q_quiet_lifts", "q_quiet_lifts", 12.0, "foot lifts in the 60 s stand + the 60 s rest after the 10 s walk (stock): t27_a 3+1, s6 1+6 | t38_a 11+17, t38_b 27+16, t12_a 12+44"),
+    ("q_leg_sd_deg", "q_leg_sd_deg", 1.2, "the worse of the two rests, mean leg joint std (stock): t27_a 0.57, s6 1.08 | t38_b 1.48, t38_a 1.68, t12_a 2.79"),
+    ("q_tilt_sd_deg", "q_tilt_sd_deg", 0.40, "the worse of the two rests, tilt std (stock): t27_a 0.20, s6 0.23 | t38_a 0.89, t38_b 0.92, t12_a 1.01"),
+    ("q_leg_dev_rms_deg", "q_leg_dev_rms_deg", 2.5, "the worse of the two rests, rms(leg joints - default) (stock): the five 1.1-2.0 = a guard (joint deviation followed)"),
+    ("q_leg_dev_max_deg", "q_leg_dev_max_deg", 5.0, "the worse of the two rests, the largest leg joint offset from default (stock): the five 1.6-3.9"),
+)
+E5_NEW_POINTS = round(sum(it[7] for it in E5_ITEMS), 6)
+
+
+def _e5_scale():
+    """Exam #4's rows without E5_DROP scaled to (100 - E5_NEW_POINTS): base factor = that / their Exam #4 total"""
+    kept = 100.0 - sum(it[7] for it in E4_ITEMS if it[2] in E5_DROP)
+    return round((100.0 - E5_NEW_POINTS) / kept, 6)
+
+
+E5_BASE_SCALE = _e5_scale()
+
+
+def _rows_by_seg(rec):
+    R = (rec or {}).get("rows") or {}
+    cols, rows = R.get("cols"), R.get("rows")
+    if not cols or not rows or "seg" not in cols:
+        return None
+    ix = {c: i for i, c in enumerate(cols)}; by = {}
+    for r in rows:
+        by.setdefault(r[ix["seg"]], []).append(r)
+    return ix, by
+
+
+def _col(RR, name, key):
+    ix, by = RR
+    return [r[ix[key]] for r in by.get(name) or [] if r[ix[key]] is not None]
+
+
+def _tcol(RR, name, key):
+    """(t from the segment's first row, value) pairs"""
+    ix, by = RR; rs = [r for r in by.get(name) or [] if r[ix[key]] is not None]
+    return [(r[ix["t"]] - rs[0][ix["t"]], r[ix[key]]) for r in rs]
+
+
+def e5_p8(p8):
+    """Test 8's values + detail. None values = not measured (the record incomplete)."""
+    V, D = {}, {}
+    if not p8 or not p8.get("segments"):
+        return {it[2]: None for it in E5_ITEMS if it[1] == "p8"}, {"why": "no Test 8 record"}
+    S = {s.get("name"): s for s in p8["segments"]}
+    RR = _rows_by_seg(p8)
+    fell = bool(p8.get("falls"))
+    # LOW COMMANDS FROM STANDSTILL: started? first lift? gain once moving
+    low = []
+    for r in range(1, E5_LOW_ROUNDS + 1):
+        for ax, v in E5_LOW_CMDS:
+            nm = f"L{r}_{ax}{v:+.2f}"; s = S.get(nm); k = ("vx", "vy", "wz").index(ax)
+            if s is None or s.get("fell"):
+                low.append({"name": nm, "started": False, "t_step": E5_LOW_T["rung"], "gain": None, "fell": True}); continue
+            dur = float(s.get("dur") or E5_LOW_T["rung"]); db = s.get("dx_body") or [0.0, 0.0]
+            d = (db[0], db[1], math.radians(s.get("yaw_change_deg") or 0.0))[k]
+            started = d * (1.0 if v > 0 else -1.0) >= E5_START_FRAC * abs(v) * (dur - 2.0)
+            lt = s.get("lift_t") or []
+            g = None
+            if started and RR:
+                w = [x for t, x in _tcol(RR, nm, ("ovx", "ovy", "owz")[k]) if t >= dur - E5_GAIN_WIN]
+                g = round(sum(w) / len(w) / v, 3) if w else None
+            low.append({"name": nm, "started": bool(started), "along": round(d, 4), "t_step": round(min(lt), 2) if lt else dur, "gain": g})
+    D["low"] = low
+    V["low_start_miss"] = round(1.0 - sum(1 for x in low if x["started"]) / len(low), 4)
+    V["low_step_s"] = _median([x["t_step"] for x in low])
+    ge = [abs(x["gain"] - 1.0) for x in low if x.get("gain") is not None]
+    V["low_gain_err"] = _median(ge) if ge else E5_FALL["gain_err"]
+    # SIDEWAYS REVERSAL + STOPS
+    rev = []
+    for nm, sg in (("V_rev-0.10", -1.0), ("V_rev+0.10", 1.0)):
+        tv = _tcol(RR, nm, "ovy") if RR else []
+        if not tv or (S.get(nm) or {}).get("fell"):
+            rev.append({"name": nm, "peak": E5_FALL["peak"], "delay_s": E5_FALL["delay_s"]}); continue
+        pk = max(sg * x for _, x in tv) / 0.10
+        dl = next((t for t, x in tv if sg * x > 0.0), E5_V_T["step"])
+        rev.append({"name": nm, "peak": round(pk, 3), "delay_s": round(dl, 2)})
+    D["reversal"] = rev
+    V["vy_rev_peak"] = round(sum(x["peak"] for x in rev) / len(rev), 3)
+    V["vy_rev_delay_s"] = round(sum(x["delay_s"] for x in rev) / len(rev), 3)
+    stops = []
+    for nm in ("V_stop1", "V_stop2", "V_stop3", "V_stop4"):
+        s = S.get(nm)
+        if s is None or s.get("fell"):
+            stops.append({"name": nm, "coast_cm": E5_FALL["coast_cm"], "yaw_deg": E5_FALL["yaw_deg"]}); continue
+        stops.append({"name": nm, "coast_cm": round(100 * abs((s.get("dx_body") or [0, 0])[1]), 2), "yaw_deg": round(abs(s.get("yaw_change_deg") or 0.0), 2)})
+    D["side_stops"] = stops
+    V["side_coast_cm"] = _median([x["coast_cm"] for x in stops]); V["side_stop_yaw_deg"] = _median([x["yaw_deg"] for x in stops])
+    # TURNS IN PLACE: yaw gain per side, lateral slide per radian over the turn + its tail (the turn's start frame)
+    turns, k = [], 0
+    for w in E5_TURNS:
+        for sg in (1, -1):
+            k += 1; nm, tl = f"T_wz{sg * w:+.2f}", f"T_tail{k}"
+            s = S.get(nm)
+            if s is None or s.get("fell") or not RR or not _col(RR, nm, "x"):
+                turns.append({"name": nm, "gain": 0.0, "slide": E5_FALL["slide"] * sg, "fell": True}); continue
+            dur = float(s.get("dur") or E5_TURN_T["turn"])
+            g = math.radians(s.get("yaw_change_deg") or 0.0) / (sg * w * dur)
+            x0, y0, p0 = _col(RR, nm, "x")[0], _col(RR, nm, "y")[0], math.radians(_col(RR, nm, "yaw_deg")[0])
+            src = tl if _col(RR, tl, "x") else nm
+            x1, y1, p1 = _col(RR, src, "x")[-1], _col(RR, src, "y")[-1], math.radians(_col(RR, src, "yaw_deg")[-1])
+            dx, dy = x1 - x0, y1 - y0; lat = -dx * math.sin(p0) + dy * math.cos(p0)
+            dpsi = math.atan2(math.sin(p1 - p0), math.cos(p1 - p0))
+            turns.append({"name": nm, "gain": round(g, 3), "lat_m": round(lat, 4), "dpsi_rad": round(dpsi, 4), "slide": round(lat / max(abs(dpsi), 0.05), 4)})
+    D["turns"] = turns
+    # the asymmetry from the STEADY yaw gain of the low rounds' +-0.25 rungs (8 s from standstill, gain over the last 4 s; a rung that
+    # never started turns at gain 0): the 3 s turns above carry their spin-up and read the same both ways (rig 12-03 n3best t27_a 0.45 /
+    # 0.46) where the steady rungs show the robot's left-right gap (0.68 / 0.42; robot 12-03 +0.30 -> 0.82, -0.25 -> 0.42)
+    sg = lambda tag: [(x["gain"] or 0.0) if x.get("started") else 0.0 for x in low if x["name"].split("_", 1)[1] == tag]
+    gl, gr = sg("wz+0.25"), sg("wz-0.25")
+    V["turn_asym"] = round(abs(sum(gl) / len(gl) - sum(gr) / len(gr)), 4) if gl and gr else E5_FALL["asym"]
+    V["turn_slide_m_rad"] = round(abs(sum(t["slide"] for t in turns) / len(turns)), 4)
+    D["turn_bias_m_rad"] = round(sum(t["slide"] for t in turns) / len(turns), 4)
+    # CRAB: the straight walks at vy = 0 (started ones), steady window from 2 s
+    cr = {"fwd": [], "back": []}
+    for nm, s in S.items():
+        c = s.get("cmd") or [0, 0, 0]
+        if not RR or abs(c[0]) < 1e-9 or abs(c[1]) > 1e-9 or abs(c[2]) > 1e-9 or s.get("fell"):
+            continue
+        vx = [x for t, x in _tcol(RR, nm, "ovx") if t >= 2.0]; vy = [x for t, x in _tcol(RR, nm, "ovy") if t >= 2.0]
+        if len(vy) < 5 or sum(vx) / len(vx) * (1 if c[0] > 0 else -1) < 0.3 * abs(c[0]):
+            continue
+        cr["fwd" if c[0] > 0 else "back"].append((nm, round(1000 * sum(vy) / len(vy), 1)))
+    D["crab"] = cr
+    f = [abs(v) for _, v in cr["fwd"]]; b = [abs(v) for _, v in cr["back"]]
+    V["crab_mm_s"] = round(((sum(f) / len(f)) if f else E5_FALL["crab"]) / 2 + ((sum(b) / len(b)) if b else E5_FALL["crab"]) / 2, 2)
+    D["crab_signed"] = {"fwd_mm_s": round(sum(v for _, v in cr["fwd"]) / len(cr["fwd"]), 1) if cr["fwd"] else None,
+                        "back_mm_s": round(sum(v for _, v in cr["back"]) / len(cr["back"]), 1) if cr["back"] else None}
+    D["fell"] = fell
+    return V, D
+
+
+def e5_p9(p9):
+    """Test 9's (the quiet leg's) values + detail: posture rows and the quiet constraints' values"""
+    keys = [it[2] for it in E5_ITEMS if it[1] == "p9"] + [c[1] for c in E5_CONS]
+    if not p9 or not p9.get("segments"):
+        return {k: None for k in keys}, {"why": "no Test 9 record"}
+    S = {s.get("name"): s for s in p9["segments"]}
+    V, D = {}, {}
+    st, rs = S.get("Q_stand"), S.get("Q_rest")
+    bad = lambda s: s is None or s.get("fell") or not s.get("post")
+    if bad(st):
+        for k in keys: V[k] = E5_FALL["deg"] if k.endswith("deg") else E5_FALL["cm"] if k.endswith("cm") else E5_FALL["lifts"]
+        return V, {"why": "Q_stand fell / not measured"}
+    po = st["post"]; q = po["q"]
+    dev = [math.degrees(q[i] - E5_DEF[i]) for i in range(12)]
+    V["q_torso_deg"] = round(abs(math.degrees(q[12] - E5_DEF[12])), 3)
+    R2 = [x for x in (st, rs) if not bad(x)]   # the two rests: the clean 60 s stand + the 60 s rest after the 10 s walk (a fallen rest = worst)
+    devs = [[math.degrees(x["post"]["q"][i] - E5_DEF[i]) for i in range(12)] for x in R2]
+    V["q_leg_dev_rms_deg"] = round(max(math.sqrt(sum(d * d for d in dv) / 12) for dv in devs), 3) if len(R2) == 2 else E5_FALL["deg"]
+    V["q_leg_dev_max_deg"] = round(max(max(abs(d) for d in dv) for dv in devs), 3) if len(R2) == 2 else E5_FALL["deg"]
+    V["q_leg_sd_deg"] = round(max(sum(x["post"]["sd_deg"][:12]) / 12 for x in R2), 3) if len(R2) == 2 else E5_FALL["deg"]
+    tl = [x.get("tilt_std") for x in R2]
+    V["q_tilt_sd_deg"] = max(tl) if len(R2) == 2 and None not in tl else (E5_FALL["deg"] if len(R2) < 2 else None)
+    V["q_quiet_lifts"] = sum(sum(x.get("lifts") or [0]) for x in R2) if len(R2) == 2 else E5_FALL["lifts"]
+    rw = [abs(x["post"]["sep_mean"] - E5_W0) for x in (st, rs) if not bad(x) and x["post"].get("sep_mean") is not None]
+    V["q_rest_width_cm"] = round(100 * sum(rw) / len(rw), 2) if len(rw) == 2 else E5_FALL["cm"]
+    W = [S.get(n) for n in ("Q_walk", "Q_side")]
+    if any(bad(x) or x["post"].get("sep_mean") is None for x in W):
+        V["q_walk_width_cm"], V["q_walk_p10_cm"] = E5_FALL["cm"], E5_FALL["cm"]
+    else:
+        V["q_walk_width_cm"] = round(100 * max(0.0, E5_W0 - sum(x["post"]["sep_mean"] for x in W) / 2), 2)
+        V["q_walk_p10_cm"] = round(100 * max(0.0, E5_NEAR - min(x["post"]["sep_p10"] for x in W)), 2)
+    ok_ = lambda X: all(x and x.get("arm_std_deg") is not None and not x.get("fell") for x in X)
+    A = [S.get(n) for n in ("Q_walk", "Q_side", "Q_turn")]
+    V["q_walk_arm_sd_deg"] = round(sum(x["arm_std_deg"] for x in A) / 3, 3) if ok_(A) else E5_FALL["deg"]
+    B = [S.get(n) for n in ("Q_stand", "Q_rest", "Q_rest2", "Q_rest3")]
+    V["q_rest_arm_sd_deg"] = round(sum(x["arm_std_deg"] for x in B) / 4, 3) if ok_(B) else E5_FALL["deg"]
+    D.update({"leg_dev_deg": [round(d, 2) for d in dev], "rest_lifts": sum((rs or {}).get("lifts") or [0]) if rs else None,
+              "width": {n: (S.get(n) or {}).get("post", {}).get("sep_mean") for n in ("Q_stand", "Q_walk", "Q_rest", "Q_side")},
+              "width_p10": {n: (S.get(n) or {}).get("post", {}).get("sep_p10") for n in ("Q_walk", "Q_side")}, "fell": bool(p9.get("falls"))})
+    return V, D
+
+
+def p8_check(rec, segs):
+    """did the record run exactly this table (segment names + commands + durations, in order)?"""
+    if not rec:
+        return {"ok": False, "why": "no record"}
+    want = [[n, [round(a, 4), round(b, 4), round(c, 4)], float(d)] for n, a, b, c, d in segs]
+    got = [[s.get("name"), [round(float(v), 4) for v in s.get("cmd") or []], float(s.get("dur") or 0)] for s in rec.get("segments") or []
+           if s.get("name") not in ("bal_settle", "switch", "reset")]
+    fell = bool(rec.get("falls"))
+    same = lambda g, w: g[:2] == w[:2] and abs(g[2] - w[2]) <= 0.1   # the first segment after the switch runs one frame long (4.02 s)
+    ok = (len(got) == len(want) or fell) and len(got) <= len(want) and all(same(g, w) for g, w in zip(got, want))
+    return {"ok": ok, "n": len(got), "expected": len(want), "fell": fell, "why": None if ok else f"ran {len(got)} of {len(want)} segments / another table"}
+
+
+def score_e5(handover, ladders, pushes, homing, ab=None, p8=None, p9=None, n_homing=10, cal=None, tilt_fail_deg=None, track_floor=None,
+             tilt_floor_deg=None, plant=None):
+    """EXAM #5: score_e4's rows (E5_DROP removed, every weight x E5_BASE_SCALE) + E5_ITEMS (Test 8 in the exam's world, Test 9 = the quiet
+    leg in the stock world) + score_e4's constraints + E5_CONS + no falls in Tests 8 / 9; the e4 block is kept (world, detail) + an e5 block"""
+    sc = score_e4(handover, ladders, pushes, homing, ab=ab, n_homing=n_homing, cal=cal, tilt_fail_deg=tilt_fail_deg, track_floor=track_floor,
+                  tilt_floor_deg=tilt_floor_deg, plant=plant)
+    M = []
+    for m in sc["metrics"]:
+        if m["key"] in E5_DROP:
+            continue
+        m = dict(m); m["w_e4"] = m["w"]; m["w"] = round(m["w"] * E5_BASE_SCALE, 4); m["pts"] = round(m["w"] * m["s"], 3); M.append(m)
+    V8, D8 = e5_p8(p8); V9, D9 = e5_p9(p9)
+    V = dict(V8, **V9); missing = []
+    for q, test, key, label, unit, g, b, w, basis in E5_ITEMS:
+        x = V.get(key)
+        if x is None: missing.append(key)
+        s_ = ramp(x, g, b)
+        M.append({"quality": q, "test": test, "key": key, "label": label + ("" if x is not None else " -- NOT MEASURED"), "value": None if x is None else round(float(x), 5),
+                  "unit": unit, "g": g, "b": b, "w": w, "s": round(s_, 3), "pts": round(w * s_, 3), "prov": True, "e5": True})
+    Q5 = {}
+    for m in M:
+        Q5[m["quality"]] = round(Q5.get(m["quality"], 0.0) + m["w"], 4)
+    parts = {q: round(sum(m["pts"] for m in M if m["quality"] == q), 1) for q in Q5}
+    tests = {}
+    for m in M:
+        tests[m["test"]] = round(tests.get(m["test"], 0.0) + m["pts"], 1)
+    cons = list(sc["constraints"])
+    for name, key, thr, basis in E5_CONS:
+        x = V.get(key)
+        cons.append({"name": name, "value": x, "threshold": thr, "sense": "<=", "c": 1.0 if x is None else round(float(x) - thr, 4),
+                     "pass": x is not None and x <= thr, "provisional": True, "detail": basis})
+    nf = (len((p8 or {}).get("falls") or []) + len((p9 or {}).get("falls") or [])) if (p8 and p9) else None
+    cons.append({"name": "p89_no_falls", "value": nf, "threshold": 0, "sense": "<=", "c": 1.0 if nf is None else float(nf), "pass": nf == 0, "provisional": False,
+                 "detail": "Test 8 / 9 did not run" if nf is None else "falls in Test 8 (exam world) + Test 9 (quiet leg)"})
+    checks = dict(sc["checks"])
+    checks["p8_table"] = p8_check(p8, p8_segments()); checks["p9_table"] = p8_check(p9, list(E5_Q))
+    checks["rows_e5"] = {"ok": not missing, "missing": missing, "why": f"not measured: {', '.join(missing)}" if missing else None}
+    incomplete = [f"{k}: {c.get('why')}" for k, c in checks.items() if not c.get("ok")]
+    out = dict(sc)
+    out.update({"version": E5_SCORE_VERSION, "exam": 5, "score": round(sum(parts.values()), 1), "parts": parts, "weights": Q5, "tests": tests,
+                "metrics": M, "constraints": cons, "feasible": all(c["pass"] for c in cons), "complete": not incomplete, "checks": checks,
+                "incomplete": incomplete,
+                "e5": {"rev": E5_REV, "base_scale": E5_BASE_SCALE, "new_points": E5_NEW_POINTS, "items": [list(i) for i in E5_ITEMS],
+                       "cons": [list(c) for c in E5_CONS], "drop": list(E5_DROP), "missing": missing, "quiet_world": E5_Q_WORLD,
+                       "w0": E5_W0, "near": E5_NEAR, "detail": {"p8": D8, "p9": D9}}})
+    return out
+
+
+def rescore_e5(rec):
+    """a stored Exam #5 record -> score_e5 of its raw blocks with THIS file's table"""
+    m = rec.get("meta") or {}
+    if m.get("exam_version") != 5:
+        raise ValueError(f"not an Exam #5 record (meta.exam_version {m.get('exam_version')!r})")
+    return score_e5(rec.get("handover") or [], rec.get("ladders"), rec.get("pushes"), rec.get("homing") or [], ab=rec.get("ab"), p8=rec.get("p8"),
+                    p9=rec.get("p9"), n_homing=int(m.get("n") or 10), plant=m.get("plant"))
+
+
 if __name__ == "__main__":   # python3 tools/exam_score.py rescore-e4 <record.json> [--out <path>]: meta.score <- score_e4 (default: in place)
     import sys as _sys
-    if len(_sys.argv) >= 3 and _sys.argv[1] == "rescore-e4":
+    if len(_sys.argv) >= 3 and _sys.argv[1] == "rescore-e5":
+        _src = _sys.argv[2]; _dst = _sys.argv[_sys.argv.index("--out") + 1] if "--out" in _sys.argv else _src
+        _rec = json.load(open(_src)); _old = (_rec["meta"].get("score") or {}).get("score")
+        _rec["meta"]["score"] = rescore_e5(_rec); json.dump(_rec, open(_dst, "w"), separators=(",", ":"))
+        _sc = _rec["meta"]["score"]
+        print(f"{_dst}: score {_old} -> {_sc['score']} (version {_sc['version']}, e5 rev {_sc['e5']['rev']}), "
+              + ("complete" if _sc["complete"] else "INCOMPLETE: " + " | ".join(_sc["incomplete"])))
+    elif len(_sys.argv) >= 3 and _sys.argv[1] == "rescore-e4":
         _src = _sys.argv[2]
         _dst = _sys.argv[_sys.argv.index("--out") + 1] if "--out" in _sys.argv else _src
         _rec = json.load(open(_src))

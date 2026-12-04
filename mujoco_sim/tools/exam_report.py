@@ -53,21 +53,23 @@ def append_results(block, head=False):
         fh.write(block + "\n")
     print(f"-> {EX}/EXAM.md and {SIM}/results/EXAM.md")
 
-if a.exam == "4":   # EXAM #4 (2026-11-30, EXAM2_SPEC section 18): the records exam_record.py wrote carry score_e4 -- read them, rank, done
+if a.exam in ("4", "5"):   # EXAM #4 (2026-11-30, EXAM2_SPEC section 18) / #5 (2026-12-03): the records carry score_e4 / score_e5 -- read them, rank, done
     R4 = []
     for p in sorted(glob.glob(f"{EX}/exam_*.json")):
         try:
             rec = json.load(open(p)); m = rec.get("meta") or {}; sc = m.get("score") or {}
         except (OSError, ValueError):
             continue
-        if sc.get("exam") != 4:
+        if sc.get("exam") != int(a.exam):
             continue
         R4.append((m.get("walk") or os.path.basename(p)[5:-5], sc, m))
     R4.sort(key=lambda x: -(x[1].get("score") or 0.0))
-    QS = list(exam_score.E4_QUALITIES)
-    NEW = [it[2] for it in exam_score.E4_ITEMS]   # the new rows, in the table's order
+    E5R = a.exam == "5"
+    QW = (R4[0][1].get("weights") if (E5R and R4) else None) or exam_score.E4_QUALITIES
+    QS = list(QW)
+    NEW = [it[2] for it in exam_score.E4_ITEMS if not (E5R and it[2] in exam_score.E5_DROP)] + ([it[2] for it in exam_score.E5_ITEMS] if E5R else [])
     fv = lambda v: "—" if v is None else (f"{v:g}" if isinstance(v, (int, float)) else str(v))
-    lines = ["| # | policy | **score** | " + " / ".join(f"{q} {exam_score.E4_QUALITIES[q]:g}" for q in QS) + " | complete | feasible (failing) | drift side | "
+    lines = ["| # | policy | **score** | " + " / ".join(f"{q} {QW[q]:g}" for q in QS) + " | complete | feasible (failing) | drift side | "
              + " | ".join(NEW) + " |", "|" + "---|" * (7 + len(NEW))]
     for i, (nm, sc, m) in enumerate(R4, 1):
         bad = [c["name"] for c in sc.get("constraints") or [] if not c.get("pass")]
@@ -79,10 +81,12 @@ if a.exam == "4":   # EXAM #4 (2026-11-30, EXAM2_SPEC section 18): the records e
     w0 = (R4[0][2] if R4 else {})
     world = (w0.get("plant") or {}).get("name") or "stock"
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    head = (f"## EXAM #4 {a.tag} — {stamp} — {len(R4)} policies, world {world}, tau cap {w0.get('tau_cap_frac')}, seed {a.seed}, homing n {a.n}, "
+    head = (f"## EXAM #{a.exam} {a.tag} — {stamp} — {len(R4)} policies, world {world}, tau cap {w0.get('tau_cap_frac')}, seed {a.seed}, homing n {a.n}, "
             f"balance {a.balance}, {a.parallel} instances, wall {a.wall // 60} min {a.wall % 60} s\n\nEXAM #4 (tools/exam_score.py score_e4, version "
             f"{exam_score.E4_SCORE_VERSION}, results/EXAM2_SPEC.md section 18): Tests 0-5 of Exam #3 rev 3 (every row x {exam_score.E4_BASE_SCALE:g}) + Test 7 + "
-            f"the new rows ({exam_score.E4_NEW_POINTS:g} points); Test 6 not run; drift side = the signed straight-walk v_y (mm/s, + = left). Records: {EX}\n")
+            f"the new rows ({exam_score.E4_NEW_POINTS:g} points); Test 6 not run; drift side = the signed straight-walk v_y (mm/s, + = left). Records: {EX}\n"
+            + (f"EXAM #5 (score_e5, version {exam_score.E5_SCORE_VERSION}): the above without {', '.join(exam_score.E5_DROP)} x {exam_score.E5_BASE_SCALE:g} + "
+               f"Test 8 (this world) + Test 9 (the quiet leg, {exam_score.E5_Q_WORLD}) rows ({exam_score.E5_NEW_POINTS:g} points) + the quiet constraints\n" if E5R else ""))
     block = head + "\n" + "\n".join(lines) + "\n"
     print(block)
     open(f"{EX}/EXAM.md", "w").write(block)

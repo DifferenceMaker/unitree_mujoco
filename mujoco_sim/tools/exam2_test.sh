@@ -5,6 +5,7 @@
 #   bash mujoco_sim/tools/exam2_test.sh stumble [--start "x y yaw"] [--timeout 300]      # Test 5 (2026-11-02): needs a rig launched with LOCOSW_STUMBLE_SEED
 #   bash mujoco_sim/tools/exam2_test.sh enc     [--start "x y yaw"] [--timeout 500]      # Test 6 (2026-11-13, Exam #3): needs a sim built from 2026-11-13 on ("enc_at")
 #   bash mujoco_sim/tools/exam2_test.sh ab      [--start "x y yaw"] [--timeout 600]      # Test 7 (2026-11-30, Exam #4): A -> stop -> B (EXAM2_SPEC section 18)
+#   bash mujoco_sim/tools/exam2_test.sh p8      [--timeout 900]                          # Test 8 / 9 (2026-12-03, Exam #5): plan-file mode ONLY (exam.sh --exam 5)
 # ladders: teleport, a 20 s stand (stance + the joint state for the stance drawing), then per axis a continuous ladder of 0.05 rungs
 #   (4 s each, the last 2.5 s measured) up to the top, a 4 s stop, the same ladder backwards, a 4 s stop: vx 0.05..1.00 / -0.05..-0.50,
 #   vy +-0.05..0.30, wz +-0.05..0.80 (340 s of sim). Record -> logs/staircase[$SFX].jsonl (kind "ladders").
@@ -26,7 +27,8 @@
 set -uo pipefail
 SIM="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WHAT="${1:-}"; shift || true
-[[ "$WHAT" == ladders || "$WHAT" == pushes || "$WHAT" == stumble || "$WHAT" == enc || "$WHAT" == ab ]] || { sed -n '2,24p' "$0"; exit 1; }
+[[ "$WHAT" == ladders || "$WHAT" == pushes || "$WHAT" == stumble || "$WHAT" == enc || "$WHAT" == ab || "$WHAT" == p8 ]] || { sed -n '2,24p' "$0"; exit 1; }
+[[ "$WHAT" != p8 || -n "${EXAM_PLAN_BASE:-}" ]] || { echo "FATAL: p8 (Exam #5 Test 8 / 9) runs only from the commander's plan file (exam.sh --exam 5)"; exit 1; }
 START="-3 0 180"; TO=$([[ "$WHAT" == ladders ]] && echo 900 || echo 600)
 [[ "$WHAT" == stumble ]] && { START=""; TO=300; }   # no coordinates = the commander uses the field's own start
 [[ "$WHAT" == enc ]] && { START=""; TO=500; }       # no coordinates = the commander's ENC_START
@@ -50,7 +52,7 @@ import json, sys
 r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()][-1]
 S = [s for s in r["segments"] if s.get("name") not in ("reset",)]
 fld = r.get("field")
-print(f"{r['kind'].upper()} {r['result']}  t {r['t_total']} s  falls {len(r.get('falls') or [])} {[(f['seg'], f['why']) for f in r.get('falls') or []]}"
+print(f"{r['kind'].upper()} {r['result']}  t {r.get('t_total')} s  falls {len(r.get('falls') or [])} {[(f['seg'], f['why']) for f in r.get('falls') or []]}"
       + (f"  engage {r['engage']} (switch wait {r.get('switch_wait_s')} s)" + (f" stand {r['stand_s']:g} s" if r.get("stand_s") is not None else "") if r.get("engage") else "")
       + (f"  field seed {fld['seed']} checksum {fld['checksum']}" if fld else ("  field NONE (flat floor)" if r["kind"] == "stumble" else "")))
 for s in S:
