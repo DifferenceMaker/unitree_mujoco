@@ -123,6 +123,13 @@ STOCK = {"fric_hip": 0.2, "fric_knee": 0.2, "fric_ankle": 0.2, "loss_hip": 0.0, 
          # Worked: ts_ap -12 -> the right ankle pitch gives at most 60 x (12 - 9) / (12 - 6) = 30 Nm at 9 rad/s.
          **{f"{c}_{j}": 0.0 for c in ("ts", "tss") for j in ("hr", "ar", "ap", "kn")}, "ts_v": 1.0}
 HIPF =("fric_hy", "fric_hp", "fric_hr")      # the hip friction per joint (2026-11-26 day); absent = fric_hip on all three
+# fj_<joint>_<side>, fj_torso (2026-12-07, the gantry identification): a MEASURED Coulomb friction (Nm) of ONE joint on ONE side, e.g.
+# fj_kn_r 2.39 = the right knee. > 0 replaces what fric_* and lr_ratio give that joint (lr_ratio then only splits the gear loss);
+# 0 = not pinned, the rig as before, byte for byte. The closed-loop search could not tell the joints apart: n3best has knee 0.79 Nm
+# (measured 1.97 / 2.39) and hip roll 2.66 (measured 1.55 / 1.69). Worked: fj_ap_l 1.19 at the ankle's kp 40 = a band of
+# 1.19 / 40 = 0.030 rad in which the left ankle pitch does not answer.
+FJ = [f"fj_{j}_{s}" for s in "lr" for j in LEG] + ["fj_torso"]
+STOCK.update({k: 0.0 for k in FJ})
 
 
 def full(p):
@@ -712,9 +719,12 @@ def rig_args(p, vtag, cap, fx=1.0):
     r = math.sqrt(p["lr_ratio"])
     fric = []
     for side, f in (("left", r), ("right", 1.0 / r)):
-        for j, g in (("hip_yaw", "fric_hy"), ("hip_pitch", "fric_hp"), ("hip_roll", "fric_hr"), ("knee", "fric_knee"),
-                     ("ankle_pitch", "fric_ankle"), ("ankle_roll", "fric_ankle")):
-            fric.append(f"{side}_{j}={max(p[g] * f, 0.0):.4f}")
+        for (j, g), jj in zip((("hip_yaw", "fric_hy"), ("hip_pitch", "fric_hp"), ("hip_roll", "fric_hr"), ("knee", "fric_knee"),
+                               ("ankle_pitch", "fric_ankle"), ("ankle_roll", "fric_ankle")), LEG):
+            pin = p[f"fj_{jj}_{side[0]}"]                               # 2026-12-07: a measured value wins over the group's
+            fric.append(f"{side}_{j}={(pin if pin > 0 else max(p[g] * f, 0.0)):.4f}")
+    if p["fj_torso"] > 0:
+        fric.append(f"torso={p['fj_torso']:.4f}")
     damp = f"legs={p['damp_scale']:.4f}"
     for g, js in SIDE_JOINTS.items():                                   # 2026-12-01: one-sided extra viscous damping (ddamp_<g>)
         d = p[f"ddamp_{g}"]
@@ -1215,6 +1225,11 @@ def search_cmd(a):
     for r in runs + (a.margin_runs.split(",") if a.margin_runs else []):
         plan_of(r)
     base = full(load_params(a.base))
+    for item in filter(None, a.bound.split(",")):                       # 2026-12-07: --bound delay_ms=6:10 = this search's own range
+        k, lohi = item.split("=")
+        assert k in SPACE, f"--bound {k}: not a search parameter"
+        SPACE[k] = tuple(float(v) for v in lohi.split(":"))
+        assert SPACE[k][0] < SPACE[k][1], f"--bound {item}: low < high"
     free = [k for k in (a.free.split(",") if a.free else SPACE) if k not in a.fix.split(",")]
     for k in free:                                                      # (a, s) of an encoder pair from the base's L / R
         if k[:2] in ("a_", "s_") and k[2:] in LEG and k not in base:
@@ -1477,6 +1492,7 @@ def main():
     a = sp.add_parser("search"); a.add_argument("--tag", required=True); a.add_argument("--runs", default="1125a,surg2,cover,t58")
     a.add_argument("--base", default="v1mot"); a.add_argument("--seeds", default=""); a.add_argument("--fix", default=""); a.add_argument("--par", type=int, default=3)
     a.add_argument("--free", default="", help="only these parameters move (default: all of SPACE minus --fix)")
+    a.add_argument("--bound", default="", help="k=lo:hi,... this search's own range of a parameter (2026-12-07: a measured value narrows it)")
     a.add_argument("--margin-runs", default="", help="runs replayed again with flex and play x --margin-x; a fall there costs J")
     a.add_argument("--margin-x", type=float, default=1.3)
     a.add_argument("--pop", type=int, default=16); a.add_argument("--sigma0", type=float, default=0.12); a.add_argument("--seed", type=int, default=20261126)
