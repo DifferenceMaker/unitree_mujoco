@@ -130,6 +130,12 @@ HIPF =("fric_hy", "fric_hp", "fric_hr")      # the hip friction per joint (2026-
 # 1.19 / 40 = 0.030 rad in which the left ankle pitch does not answer.
 FJ = [f"fj_{j}_{s}" for s in "lr" for j in LEG] + ["fj_torso"]
 STOCK.update({k: 0.0 for k in FJ})
+# fimp_ankle (2026-12-07, the gantry identification): the IMPEDANCE of the ankle joints' friction constraint (MuJoCo solimpfriction d).
+# MuJoCo's joint friction is soft: below a speed that grows as the joint's inertia shrinks it is a viscous drag, not a hold. With the
+# default d 0.9 the ankle (armature 0.011) drags at ~12 Nm s/rad up to ~0.1 rad/s: at the gantry's 0.05 rad/s a 1.19 Nm ankle read
+# 0.60 Nm and crept where the robot's stuck; d 0.99 reads 1.04 Nm with the robot's stick band (32.5 vs 31.9 mrad). Knees and hips
+# (armature 0.07 .. 0.18) already hold at 0.9. 0 = absent = the rig as before, byte for byte.
+STOCK["fimp_ankle"] = 0.0
 
 
 def full(p):
@@ -158,7 +164,8 @@ SPACE = {"fric_hip": (0.0, 8.0), "loss_hip": (0.0, 0.3), "loss_ka": (0.0, 0.3), 
          "dflex_hp": (-0.002, 0.002), "dflex_kn": (-0.002, 0.002), "dflex_ap": (-0.004, 0.004), "dflex_ar": (-0.008, 0.008), "dflex_hr": (-0.002, 0.002), "dflex_hy": (-0.004, 0.004),
          **{f"deff_{j}": (-0.5, 0.5) for j in ("hy", "hp", "hr", "kn", "ap", "ar")},
          **{f"dloss_{g}": (-0.3, 0.3) for g in ("hip", "knee", "ankle")}, **{f"dstic_{g}": (-0.4, 0.4) for g in ("hip", "knee", "ankle")},
-         **{f"ddamp_{g}": (-5.0, 5.0) for g in ("hip", "knee", "ankle")}, **{f"dgain_{g}": (-0.25, 0.25) for g in ("hip", "knee", "ankle")}}
+         **{f"ddamp_{g}": (-5.0, 5.0) for g in ("hip", "knee", "ankle")}, **{f"dgain_{g}": (-0.25, 0.25) for g in ("hip", "knee", "ankle")},
+         "fimp_ankle": (0.9, 0.995)}
 
 # the (a, s) parametrisation of an encoder pair (2026-11-30 night): a vector may carry a_<j> / s_<j> instead of enc_<j>_l / enc_<j>_r;
 # a reflection in the sagittal plane keeps a pitch angle and flips a roll / yaw angle, so the part that biases the robot to ONE side is
@@ -225,6 +232,8 @@ ROBOT_V = 3            # robot_<run>.json cache version (2: + odrift / oyawrate 
 CAP_E2 = 16.0
 SLOTS = tuple(range(40, 52))
 GAP_S = 8.0
+GANTRY_W = 0.0         # search / eval --gantry W (2026-12-07): the objective += W x JG, JG = tools/gantry_replay.py's score of the plant
+#                        hung as on the gantry (13 joint recordings of 2026-12-07; friction, stick band, delay, low-f gain, fn, damping)
 _kin_lock = threading.Lock()
 _kin = [None]
 
@@ -733,6 +742,8 @@ def rig_args(p, vtag, cap, fx=1.0):
     pv = [vtag, "--fric", ",".join(fric), "--damp", damp, "--armature-scale", f"legs={p['arm_scale']:.4f}",
           f"--torso-com={p['com_x']:.5f},{p['com_y']:.5f}", "--foot-mu", f"{p['foot_mu']:.4f}", "--contact-tc", f"{p['contact_tc']:.5f}", "--contact-dr", f"{p['contact_dr']:.4f}",
           f"--imu-rp={p['imu_roll']:.6f},{p['imu_pitch']:.6f}"]
+    if p["fimp_ankle"] > 0:                                              # 2026-12-07: the ankle friction holds (see STOCK)
+        pv += ["--fric-imp", f"ankles={p['fimp_ankle']:.4f}"]
     eff = [(f"{'left' if p[f'deff_{j}'] > 0 else 'right'}_{nm}", lim * (1.0 - min(abs(p[f"deff_{j}"]), 0.95))) for j, (nm, lim) in EFF_LIM.items()
            if p[f"deff_{j}"] != 0]                                     # 2026-12-01 evening: the one-sided torque limit (deff_<j>)
     if eff:
@@ -944,6 +955,26 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None, reruns=2):
 
     res = {"tag": tag, "runs": {}, "J": None, "reruns": 0, "yaw": YAW}
 
+    def gantry():
+        """the plant hung as on the gantry (its own process: MuJoCo only, no rig) -> gantry_replay.py's score dict"""
+        base = os.path.join(OUT, "launch", f"gantry_{tag}")
+        json.dump({"params": {k: float(v) for k, v in p.items()}}, open(base + "_p.json", "w"))
+        r = subprocess.run([sys.executable, os.path.join(HERE, "gantry_replay.py"), "--plant", base + "_p.json", "--tag", "g" + vtag,
+                            "--score", base + ".json"], capture_output=True, text=True)
+        try:
+            G = json.load(open(base + ".json"))
+            G.pop("bridge", None)
+        except (OSError, ValueError):
+            G = {"JG": 16.0, "error": (r.stderr or r.stdout)[-400:]}
+        for f in (base + "_p.json",) + (() if keep else (base + ".json",)):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        return G
+    gex = cf.ThreadPoolExecutor(1)
+    gfut = gex.submit(gantry) if GANTRY_W > 0 and p is not None else None
+
     def one(run):
         """one run's replay on ONE rig taken when it starts and given back when it ends (2026-11-30 night: trials no longer hold all
         their rigs at once, so two trials share the slots without idle rigs; nothing is held while waiting -> no lock-out); a replay
@@ -1008,6 +1039,11 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None, reruns=2):
     res["J2"] = res["J2_nom"] + pen
     res["J3"] = res["J3_nom"] + pen
     res["obj"] = res[SCORE]
+    if gfut is not None:                                                 # 2026-12-07: + the gantry term
+        G = gfut.result()
+        res["JG"], res["gantry"] = G["JG"], {k: G[k] for k in ("entries", "joints", "error") if k in G}
+        res["obj"] = res[SCORE] + GANTRY_W * G["JG"]
+    gex.shutdown(wait=False)
     return res
 
 
@@ -1022,7 +1058,8 @@ def line_of(res):
                    f" steps {st[0]}/{st[1]}" + (f" FALL {o['sim_fall']:.0f}s" if o["sim_fall"] is not None else "")
                    + (f" DROPPED {o['dropped_frames']}" if o.get("dropped_frames") else "") + (f" ENC_LATE {o['enc_late']}" if o.get("enc_late") else ""))
     mg = f" (nominal {res['J_nom']:.3f}; margin {res['margin']})" if res.get("margin") is not None else ""
-    return f"J {res['J']:.3f}" + (f" J2 {res['J2']:.3f}" if res.get("J2") is not None else "") \
+    return (f"obj {res['obj']:.3f} JG {res['JG']:.3f}{' GANTRY FAILED' if 'error' in res.get('gantry', {}) else ''} " if res.get("JG") is not None else "") \
+        + f"J {res['J']:.3f}" + (f" J2 {res['J2']:.3f}" if res.get("J2") is not None else "") \
         + (f" J3 {res['J3']:.3f}" if res.get("J3") is not None else "") + (f" JV {res['JV']:.3f}" if res.get("JV") is not None else "") \
         + f"{mg}" + (f" reruns {res['reruns']}" if res.get("reruns") else "") + " | " + " | ".join(out)
 
@@ -1106,8 +1143,8 @@ def robot_cmd(a):
 
 def eval_cmd(a):
     os.makedirs(os.path.join(OUT, "launch"), exist_ok=True)
-    global GAP_S, TAB_TOO, YAW, WALK
-    GAP_S, TAB_TOO, YAW, WALK = a.gap, a.tab_too, a.yaw, a.walk
+    global GAP_S, TAB_TOO, YAW, WALK, GANTRY_W
+    GAP_S, TAB_TOO, YAW, WALK, GANTRY_W = a.gap, a.tab_too, a.yaw, a.walk, a.gantry
     lo, hi = (int(v) for v in a.slots.split("-"))
     orphan_check(range(lo, hi + 1))
     rigs = Rigs(tuple(range(lo, hi + 1)))
@@ -1218,8 +1255,8 @@ def search_cmd(a):
     runs = a.runs.split(",")
     for r in runs:
         robot_features(r)
-    global SCORE, YAW
-    SCORE, YAW = a.score, a.yaw
+    global SCORE, YAW, GANTRY_W
+    SCORE, YAW, GANTRY_W = a.score, a.yaw, a.gantry
     if a.vbin_weight != WEIGHT3["vbin"]:                              # 2026-12-02: J3 with the speed-bin group weighed differently
         WEIGHT3["vbin"] = a.vbin_weight                                 # (this search process only; J and J2 unaffected)
     for r in runs + (a.margin_runs.split(",") if a.margin_runs else []):
@@ -1266,7 +1303,7 @@ def search_cmd(a):
     logf = open(os.path.join(OUT, f"search_{a.tag}.log"), "a")
     def say(s):
         print(s, flush=True); logf.write(s + "\n"); logf.flush()
-    say(f"## {time.strftime('%F %T')} search {a.tag}: runs {runs}, {len(free)} free parameters {free}, base {a.base}, pop {a.pop}, sigma0 {a.sigma0}, {a.par} trials in parallel, until {a.until}, objective {SCORE}, yaw {YAW}")
+    say(f"## {time.strftime('%F %T')} search {a.tag}: runs {runs}, {len(free)} free parameters {free}, base {a.base}, pop {a.pop}, sigma0 {a.sigma0}, {a.par} trials in parallel, until {a.until}, objective {SCORE}{f' + {GANTRY_W:g} x JG (gantry)' if GANTRY_W > 0 else ''}, yaw {YAW}")
     best = min((t.value for t in study.trials if t.value is not None), default=np.inf)
     pending = {}
     dead = [0]                                                          # consecutive trials whose replays ALL died (2026-11-27: /dev/shm full)
@@ -1293,12 +1330,13 @@ def search_cmd(a):
                 t.set_user_attr("J_nom", res["J_nom"]); t.set_user_attr("margin", res.get("margin"))
                 t.set_user_attr("J", res["J"]); t.set_user_attr("J2", res.get("J2")); t.set_user_attr("reruns", res.get("reruns", 0))
                 t.set_user_attr("J3", res.get("J3")); t.set_user_attr("JV", res.get("JV"))
+                t.set_user_attr("JG", res.get("JG")); t.set_user_attr("gantry", (res.get("gantry") or {}).get("entries"))
                 t.set_user_attr("params_full", {k: float(v) for k, v in p.items()})
                 study.tell(t, res["obj"])
                 star = ""
                 if res["obj"] < best:
                     best, star = res["obj"], "  <-- best"
-                    json.dump({"tag": a.tag, "trial": t.number, "J": res["J"], "J2": res.get("J2"), "J3": res.get("J3"), "JV": res.get("JV"), "objective": SCORE, "best": {"params": p}, "runs": res["runs"]},
+                    json.dump({"tag": a.tag, "trial": t.number, "J": res["J"], "J2": res.get("J2"), "J3": res.get("J3"), "JV": res.get("JV"), "JG": res.get("JG"), "gantry_w": GANTRY_W, "obj": res["obj"], "objective": SCORE, "best": {"params": p}, "runs": res["runs"]},
                               open(os.path.join(OUT, f"best_{a.tag}.json"), "w"), indent=1)
                 say(f"{time.strftime('%T')} t{t.number} {line_of(res)}{star}")
                 dead[0] = dead[0] + 1 if all("error" in o for o in res["runs"].values()) else 0
@@ -1486,6 +1524,7 @@ def main():
     a.add_argument("--tab-too", action="store_true", help="bag runs: also the tab-log score J_tab (how far it agrees with J)")
     a.add_argument("--yaw", default="sim", choices=("sim", "robot"), help="robot: replay the robot's own yaw-hold wz, the rig's hold off (2026-11-30 night)")
     a.add_argument("--walk", default="", help="replay this vendored walk policy on every run's timeline instead of the run's own (2026-12-02)")
+    a.add_argument("--gantry", type=float, default=0.0, help="W: also score the plant hung as on the gantry, obj = J + W x JG (2026-12-07)")
     a = sp.add_parser("rescore"); a.add_argument("--params", required=True); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
     a.add_argument("--tab-too", action="store_true")
     a.add_argument("--suffix", default="", help="eval_<tag><i>_rescore<suffix>.json (2026-12-01: keep an earlier rescore file)")
@@ -1501,6 +1540,7 @@ def main():
     a.add_argument("--vbin-weight", type=float, default=2.0, help="J3's weight of the speed-bin group (2 = J3 as defined; 2026-12-02)")
     a.add_argument("--score", default="J", choices=("J", "J2", "J3"), help="the objective (J2: + straight-block drift, stops weighed up, 2026-11-30 night; J3: J2 + the speed-bin side read-out, 2026-12-01)")
     a.add_argument("--yaw", default="sim", choices=("sim", "robot"))
+    a.add_argument("--gantry", type=float, default=0.0, help="W: the objective += W x JG, the plant hung as on the gantry (2026-12-07; 0 = the walks alone)")
     a = sp.add_parser("show"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8)
     a = sp.add_parser("centroid"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8); a.add_argument("--out", required=True)
     a = sp.add_parser("floor"); a.add_argument("--a", required=True); a.add_argument("--pa", required=True); a.add_argument("--b", required=True)

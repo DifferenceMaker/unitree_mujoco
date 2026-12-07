@@ -55,9 +55,15 @@ def main():
     # 2026-11-30 night (tools/plant_fit_cl.py foot_tor / sole_dmin, sole_w): foot yaw slip and a soft sole; absent = the files as before
     ap.add_argument("--foot-tor", type=float, default=None, help="foot-floor TORSIONAL friction (the friction attribute's second number, stock 0.005); needs --foot-mu")
     ap.add_argument("--sole-solimp", default="", help="dmin,dmax,width,mid,power: solimp of the floor and both foot collision geoms (MuJoCo default 0.9,0.95,0.001,0.5,2)")
+    # 2026-12-07 (gantry identification): MuJoCo's joint friction is a soft constraint: below a speed that grows as the joint's inertia
+    # shrinks it acts as a viscous drag, so the light ankle (armature 0.011) creeps at 0.05 rad/s where the robot's sticks. A higher
+    # impedance makes it hold: absent = the files as before
+    ap.add_argument("--fric-imp", default="", help="SPEC of d in (0.9, 1): solimpfriction=\"d d 0.001 0.5 2\" on those joints (MuJoCo default 0.9 0.95 ...)")
     a = ap.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9]+", a.tag): sys.exit("tag: letters and digits only")
     edits = {"frictionloss": parse(a.fric), "damping": parse(a.damp), "actuatorfrcrange": parse(a.effort), "armature": parse(a.armature_scale)}
+    if a.fric_imp:
+        edits["solimpfriction"] = parse(a.fric_imp)
     body = open(os.path.join(H, BODY)).read()
     hit = set()
     def joint(m):
@@ -68,6 +74,9 @@ def main():
                 old = re.search(r' armature="([^"]*)"', line)
                 if not old: sys.exit(f"{name}: no armature attribute to scale")
                 val = f"{float(old.group(1)) * table[name]:.9g}"
+            elif attr == "solimpfriction":
+                if not 0.0 < table[name] < 1.0: sys.exit(f"--fric-imp {name}: d must be in (0, 1)")
+                val = f"{table[name]:g} {max(table[name], 0.95):g} 0.001 0.5 2"
             else:
                 val = f"{table[name]:g}" if attr != "actuatorfrcrange" else f"-{table[name]:g} {table[name]:g}"
             line = re.sub(rf' {attr}="[^"]*"', "", line)                 # drop an existing value, then add ours before the tag closes
