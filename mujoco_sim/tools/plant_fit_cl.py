@@ -232,6 +232,7 @@ ROBOT_V = 3            # robot_<run>.json cache version (2: + odrift / oyawrate 
 CAP_E2 = 16.0
 SLOTS = tuple(range(40, 52))
 GAP_S = 8.0
+GANTRY_LOOP_MS = 0.0   # search / eval --gantry-loop-ms (2026-12-08): the hanging replay runs at delay_ms - this (the motor path alone)
 GANTRY_W = 0.0         # search / eval --gantry W (2026-12-07): the objective += W x JG, JG = tools/gantry_replay.py's score of the plant
 #                        hung as on the gantry (13 joint recordings of 2026-12-07; friction, stick band, delay, low-f gain, fn, damping)
 _kin_lock = threading.Lock()
@@ -960,7 +961,7 @@ def evaluate(p, tag, runs, rigs, keep=False, log=None, margin=None, reruns=2):
         base = os.path.join(OUT, "launch", f"gantry_{tag}")
         json.dump({"params": {k: float(v) for k, v in p.items()}}, open(base + "_p.json", "w"))
         r = subprocess.run([sys.executable, os.path.join(HERE, "gantry_replay.py"), "--plant", base + "_p.json", "--tag", "g" + vtag,
-                            "--score", base + ".json"], capture_output=True, text=True)
+                            "--score", base + ".json", "--loop-ms", f"{GANTRY_LOOP_MS:g}"], capture_output=True, text=True)
         try:
             G = json.load(open(base + ".json"))
             G.pop("bridge", None)
@@ -1143,8 +1144,8 @@ def robot_cmd(a):
 
 def eval_cmd(a):
     os.makedirs(os.path.join(OUT, "launch"), exist_ok=True)
-    global GAP_S, TAB_TOO, YAW, WALK, GANTRY_W
-    GAP_S, TAB_TOO, YAW, WALK, GANTRY_W = a.gap, a.tab_too, a.yaw, a.walk, a.gantry
+    global GAP_S, TAB_TOO, YAW, WALK, GANTRY_W, GANTRY_LOOP_MS
+    GAP_S, TAB_TOO, YAW, WALK, GANTRY_W, GANTRY_LOOP_MS = a.gap, a.tab_too, a.yaw, a.walk, a.gantry, a.gantry_loop_ms
     lo, hi = (int(v) for v in a.slots.split("-"))
     orphan_check(range(lo, hi + 1))
     rigs = Rigs(tuple(range(lo, hi + 1)))
@@ -1255,8 +1256,8 @@ def search_cmd(a):
     runs = a.runs.split(",")
     for r in runs:
         robot_features(r)
-    global SCORE, YAW, GANTRY_W
-    SCORE, YAW, GANTRY_W = a.score, a.yaw, a.gantry
+    global SCORE, YAW, GANTRY_W, GANTRY_LOOP_MS
+    SCORE, YAW, GANTRY_W, GANTRY_LOOP_MS = a.score, a.yaw, a.gantry, a.gantry_loop_ms
     if a.vbin_weight != WEIGHT3["vbin"]:                              # 2026-12-02: J3 with the speed-bin group weighed differently
         WEIGHT3["vbin"] = a.vbin_weight                                 # (this search process only; J and J2 unaffected)
     for r in runs + (a.margin_runs.split(",") if a.margin_runs else []):
@@ -1525,6 +1526,7 @@ def main():
     a.add_argument("--yaw", default="sim", choices=("sim", "robot"), help="robot: replay the robot's own yaw-hold wz, the rig's hold off (2026-11-30 night)")
     a.add_argument("--walk", default="", help="replay this vendored walk policy on every run's timeline instead of the run's own (2026-12-02)")
     a.add_argument("--gantry", type=float, default=0.0, help="W: also score the plant hung as on the gantry, obj = J + W x JG (2026-12-07)")
+    a.add_argument("--gantry-loop-ms", type=float, default=0.0, help="the hanging replay runs at delay_ms - this, the motor path alone (2026-12-08; 0 = the whole delay)")
     a = sp.add_parser("rescore"); a.add_argument("--params", required=True); a.add_argument("--runs", required=True); a.add_argument("--tag", required=True)
     a.add_argument("--tab-too", action="store_true")
     a.add_argument("--suffix", default="", help="eval_<tag><i>_rescore<suffix>.json (2026-12-01: keep an earlier rescore file)")
@@ -1541,6 +1543,7 @@ def main():
     a.add_argument("--score", default="J", choices=("J", "J2", "J3"), help="the objective (J2: + straight-block drift, stops weighed up, 2026-11-30 night; J3: J2 + the speed-bin side read-out, 2026-12-01)")
     a.add_argument("--yaw", default="sim", choices=("sim", "robot"))
     a.add_argument("--gantry", type=float, default=0.0, help="W: the objective += W x JG, the plant hung as on the gantry (2026-12-07; 0 = the walks alone)")
+    a.add_argument("--gantry-loop-ms", type=float, default=0.0, help="the hanging replay runs at delay_ms - this, the motor path alone (2026-12-08; 0 = the whole delay)")
     a = sp.add_parser("show"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8)
     a = sp.add_parser("centroid"); a.add_argument("--tag", required=True); a.add_argument("--top", type=int, default=8); a.add_argument("--out", required=True)
     a = sp.add_parser("floor"); a.add_argument("--a", required=True); a.add_argument("--pa", required=True); a.add_argument("--b", required=True)

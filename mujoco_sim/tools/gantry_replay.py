@@ -68,8 +68,10 @@ def pairs(s):
     return {int(a): float(b) for a, b in (it.split(":") for it in filter(None, (s or "").split(",")))}
 
 
-def plant_model(plant, hang, tag):
-    """-> (MjModel, the bridge-side numbers of the plant). stock = the rig's own model, no plant terms."""
+def plant_model(plant, hang, tag, loop_ms=0.0):
+    """-> (MjModel, the bridge-side numbers of the plant). stock = the rig's own model, no plant terms.
+    loop_ms (2026-12-08): the plant's delay_ms is the WHOLE loop of a walk (control loop + motor path); the gantry recording has no
+    policy in the loop, so the hanging replay holds the target for delay_ms - loop_ms (the motor path alone). 0 = the whole delay."""
     import mujoco
     import plant_fit_cl as F
     if plant == "stock":
@@ -79,6 +81,8 @@ def plant_model(plant, hang, tag):
         out = subprocess.run([sys.executable, os.path.join(HERE, "plant_variant.py")] + pv, capture_output=True, text=True, check=True)
         scene = os.path.join(H12, out.stdout.split()[0])
         a = dict(zip(rr[0::2], rr[1::2]))
+        if loop_ms > 0:                                              # the motor path's share, in the rig's 2 ms frames
+            a["--delay"] = str(max(int(math.floor((F.load_params(plant)["delay_ms"] - loop_ms) / 2.0 + 0.5)), 0))
     spec = mujoco.MjSpec.from_file(scene)
     if plant != "stock":                                             # the variant's two files: read, no longer needed
         for f in (scene, os.path.join(H12, os.path.basename(scene).replace("scene_", "h1_2_").replace("_desk.xml", ".xml"))):
@@ -230,10 +234,10 @@ def fmt(v, w=6, p=2):
     return " " * (w - 1) + "-" if v is None or (isinstance(v, float) and math.isnan(v)) else f"{v:{w}.{p}f}"
 
 
-def run_table(plant, hang, tag, recs, joints, je, keep=True, name=""):
+def run_table(plant, hang, tag, recs, joints, je, keep=True, name="", loop_ms=0.0):
     """every joint's recording replayed on the plant -> ({joint: {robot, sim, chirp_clean}}, the bridge numbers)"""
     import tempfile
-    m, bridge = plant_model(plant, hang, tag)
+    m, bridge = plant_model(plant, hang, tag, loop_ms)
     out = os.path.join(ROOT, "logs", "gantry_replay", f"{name}_{hang}") if keep else tempfile.mkdtemp(prefix="gty_")
     os.makedirs(out, exist_ok=True)
     table = {}
@@ -293,6 +297,8 @@ def main():
     ap.add_argument("--json", default="", help="also write the table as JSON here")
     ap.add_argument("--tag", default="", help="the variant files' tag (letters, digits; default from the plant's name): unique per caller")
     ap.add_argument("--score", default="", help="write {JG, entries, joints} here and print one line (the fit's gantry term); no sim copies kept")
+    ap.add_argument("--loop-ms", type=float, default=0.0, help="the control loop's share of the plant's delay_ms: the replay runs at "
+                    "delay_ms - loop-ms, the motor path alone (2026-12-08; pc4 loop 3.3-4.0 ms measured 2026-12-01; 0 = the whole delay)")
     ap.add_argument("--solve-friction", default="", help="write the plant with every joint's friction set so that the SIM's analysed "
                     "friction equals the robot's (3 rounds of f <- f x robot / sim): the like-for-like pin, the analysis' own bias cancels")
     a = ap.parse_args()
@@ -302,7 +308,7 @@ def main():
     import joint_excite as je
     name = "stock" if a.plant == "stock" else os.path.basename(a.plant).replace("plant_fit_cl_", "").replace(".json", "")
     tag = a.tag or "gty" + "".join(ch for ch in name if ch.isalnum())
-    table, bridge = run_table(a.plant, a.hang, tag, a.recs, a.only.split(",") if a.only else list(USE), je, keep=not a.score, name=name)
+    table, bridge = run_table(a.plant, a.hang, tag, a.recs, a.only.split(",") if a.only else list(USE), je, keep=not a.score, name=name, loop_ms=a.loop_ms)
     if a.score:
         JG, E = gantry_score(table)
         json.dump({"JG": JG, "entries": E, "joints": table, "bridge": bridge}, open(a.score, "w"), indent=1)
